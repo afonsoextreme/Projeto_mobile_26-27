@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:flutter/material.dart';
@@ -8,6 +9,8 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:ridesync/models/passeio.dart';
 import 'package:ridesync/services/verificar_sessao.dart';
 import 'package:ridesync/services/passeios_service.dart';
+import 'package:http/http.dart' as http;
+import 'package:ridesync/services/sessao_store.dart';
 
 class PasseioEmCursoScreen extends StatefulWidget{
   final Passeio passeio;
@@ -38,6 +41,135 @@ class _PasseioEmCursoScreenState extends State<PasseioEmCursoScreen> {
   bool _mapaPronto = false;
 
   String? _erroLocalizacao;
+
+  List<LatLng> _pontosPercurso = [];
+  bool _aCarregarPercurso = false;
+  String? _erroPercurso;
+
+  double? _distanciaKm;
+  int? _duracaoMinutos;
+  String? _partidaEncontrada;
+  String? _destinoEncontrado;
+
+  void _mostrarPercursoCompleto(){
+    if(!_mapaPronto || _pontosPercurso.length < 2) return;
+
+    _mapController.fitCamera(
+      CameraFit.bounds(
+        bounds: LatLngBounds.fromPoints(_pontosPercurso),
+        padding: const EdgeInsets.all(40),
+        maxZoom: 16,
+      ),
+    );
+  }
+
+  Future<void> _carregarPercurso() async {
+    debugPrint('Percurso: botão acionado');
+    if(_aCarregarPercurso) return;
+    if(!verificarSessao(context)) return;
+
+    final id = passeio.id;
+    final token = SessaoStore.token;
+
+    if (id == null || token == null || token.isEmpty) {
+      setState(() {
+        _erroPercurso =
+            'Não foi possivel identificar o passeio ou a sessão.';
+      });
+      return;
+    }
+
+    setState(() {
+      _aCarregarPercurso = true;
+      _erroPercurso = null;
+    });
+
+    try {
+      final resposta = await http.get(
+        Uri.parse(
+          '${PasseiosService.baseUrl}/api/passeios/$id/percurso',
+        ),
+        headers: {
+          'Authorization': 'Bearer $token',
+        },
+      ).timeout(const Duration(seconds: 45));
+
+      debugPrint('Percurso: HTTP ${resposta.statusCode}');
+
+      if (!mounted || SessaoStore.token != token) return;
+      
+      if (resposta.statusCode == 401) {
+        throw Exception('A sessão expirou. Entra novamente');
+      }
+
+      final dados = jsonDecode(
+        utf8.decode(resposta.bodyBytes),
+      ) as Map<String, dynamic>;
+
+      if (resposta.statusCode != 200) {
+        throw Exception(
+          dados['mensagem'] is String
+              ? dados['mensagem'] as String
+              : 'Não foi possivel calcular o passeio.',
+        );
+      }
+
+      final coordenadas = dados['coordenadas'] as List<dynamic>;
+
+      final pontos = coordenadas.map((item){
+        final par = item as List<dynamic>;
+
+        return LatLng(
+          (par[1] as num).toDouble(),
+          (par[0] as num).toDouble()
+          );
+      }).toList();
+
+      if (pontos.length < 2) {
+        throw Exception('O percurso recebido está incompleto.');
+      }
+
+      final partida = dados['partida'] as Map<String, dynamic>;
+      final destino = dados['destino'] as Map<String, dynamic>;
+
+      setState(() {
+        _pontosPercurso = pontos;
+        _distanciaKm =
+            (dados['distanciaMetros'] as num).toDouble() / 1000;
+        _duracaoMinutos =
+            ((dados['duracaoSegundos'] as num) / 60).ceil();
+        _partidaEncontrada = partida['nome'] as String;
+        _destinoEncontrado = destino['nome'] as String;
+      });
+
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _mostrarPercursoCompleto();
+      });
+    } on TimeoutException {
+      if (!mounted) return;
+
+      setState(() {
+        _erroPercurso =
+            'O cálculo demorou demasiado. Tenta novamente';
+      });
+    } catch (erro) {
+      debugPrint('Erro ao carregar percurso: $erro');
+
+      setState(() {
+        _erroPercurso = erro is FormatException ||
+                erro is http.ClientException ||
+                erro is TypeError
+            ? 'Não foi possivel carregar o percurso. Tenta novamente.'
+            : erro.toString().replaceFirst('Exception', '');
+      });
+    } finally {
+      if (mounted) {
+        setState(() {
+          _aCarregarPercurso = false;
+        });
+      }
+    }
+  }
 
   @override
   void dispose() {
@@ -135,7 +267,18 @@ class _PasseioEmCursoScreenState extends State<PasseioEmCursoScreen> {
       if(!mounted) return;
 
       _receberPosicao(posicao);
-      _centrarMapa();
+      
+      if (_pontosPercurso.isEmpty) {
+        await _carregarPercurso();
+      }
+
+      if(!mounted) return;
+
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) {
+          _centrarMapa();
+        }
+      });
 
       _subscricaoLocalizacao = Geolocator.getPositionStream(
         locationSettings: const LocationSettings(
@@ -252,6 +395,19 @@ class _PasseioEmCursoScreenState extends State<PasseioEmCursoScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Passeio em curso'),
+        actions: [
+          IconButton(
+            tooltip: _pontosPercurso.isEmpty
+                ? 'Mostrar percurso'
+                : 'Ver percurso completo',
+            onPressed: _aCarregarPercurso
+                ? null
+                : _pontosPercurso.isEmpty
+                    ? _carregarPercurso
+                    : _mostrarPercursoCompleto, 
+            icon: const Icon(Icons.alt_route),
+          )
+        ],
       ),
       body: SafeArea(
         child: Column(
@@ -302,6 +458,61 @@ class _PasseioEmCursoScreenState extends State<PasseioEmCursoScreen> {
                 ],
               ),
             ),
+            if (_aCarregarPercurso)
+              const LinearProgressIndicator(),
+            
+            if (_erroPercurso != null)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Text(
+                  _erroPercurso!,
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.error,
+                  ),
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            if (_distanciaKm != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                child:  Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '${_distanciaKm!.toStringAsFixed(1)} km'
+                        ' · cerca de $_duracaoMinutos min',
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Ver locais encontrados',
+                      icon: const Icon(Icons.info_outline),
+                      onPressed: () {
+                        showDialog<void>(
+                          context: context, 
+                          builder: (dialogContext) => AlertDialog(
+                            title: const Text('Locais do percurso'),
+                            content: SingleChildScrollView(
+                              child: Text(
+                                'Partida:\n$_partidaEncontrada\n\n'
+                                'Destino:\n$_destinoEncontrado\n\n'
+                                'Confirma que correspondem aos locais pretendidos. '
+                                'O tempo indicado é uma estimativa.',
+                              ),
+                            ),
+                            actions: [
+                              TextButton(
+                                onPressed: () =>
+                                    Navigator.of(dialogContext).pop(), 
+                                child: const Text('Fechar'),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    )
+                  ],
+                ),
+              ),
             Expanded(
               child: FlutterMap(
                 mapController: _mapController,
@@ -314,7 +525,11 @@ class _PasseioEmCursoScreenState extends State<PasseioEmCursoScreen> {
                     _mapaPronto = true;
 
                     WidgetsBinding.instance.addPostFrameCallback((_){
-                      if (mounted) {
+                      if (!mounted) return;
+
+                      if (_pontosPercurso.isNotEmpty) {
+                        _mostrarPercursoCompleto();
+                      } else {
                         _centrarMapa();
                       }
                     });
@@ -326,6 +541,47 @@ class _PasseioEmCursoScreenState extends State<PasseioEmCursoScreen> {
                         'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                     userAgentPackageName: 'pt.ridesync.prototype',
                   ),
+                  if(_pontosPercurso.length >= 2) ...[
+                    PolylineLayer(
+                      polylines: [
+                        Polyline(
+                          points: _pontosPercurso,
+                          strokeWidth: 5,
+                          color: Colors.deepOrange,
+                        ),
+                      ],
+                    ),
+                    MarkerLayer(
+                      markers: [
+                        Marker(
+                          point: _pontosPercurso.first,
+                          width: 40,
+                          height: 40,
+                          child: const Tooltip(
+                            message: 'Partida do percurso',
+                            child: Icon(
+                              Icons.trip_origin,
+                              color: Colors.green,
+                              size: 32,
+                            ),
+                          ),
+                        ),
+                        Marker(
+                          point: _pontosPercurso.last,
+                          width: 40,
+                          height: 40, 
+                          child: const Tooltip(
+                            message: 'Destino do percurso',
+                            child: Icon(
+                              Icons.flag,
+                              color: Colors.red,
+                              size: 32,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
                   if(_minhaPosicao != null)
                   MarkerLayer(
                     markers: [

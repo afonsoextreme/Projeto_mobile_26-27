@@ -6,12 +6,14 @@ const app = express();
 const PORT = 3000;
 const {authRouter, exigirSessao} = require('./auth');
 const veiculosRouter = require('./veiculos');
+const percursosRouter = require('./percursos');
 
 
 app.use(cors());
 app.use(express.json());
 app.use('/api/auth', authRouter);
 app.use('/api/veiculos', veiculosRouter);
+app.use('/api/passeios', percursosRouter);
 
 app.get('/api/health',(req, res) => {
     res.json({
@@ -133,6 +135,48 @@ app.patch('/api/passeios/:id/estado', exigirSessao, async (req, res) => {
 
         return res.status(500).json({
             mensagem: 'Não foi possivel atualizar o passeio.',
+        });
+    }
+});
+
+app.get('/api/perfil/estatisticas',exigirSessao, async (req, res) => {
+    try{
+        const [linhas] = await db.execute(
+            `SELECT
+                COUNT(*) AS passeiosTerminados,
+                COALESCE(SUM(p.pas_distancia_km), 0) AS distanciaKm,
+                COUNT(p.pas_distancia_km) AS passeiosComDistancia
+             FROM passeio p
+             WHERE p.pas_estado = 'terminado'
+               AND (
+               p.pas_uti_id = ?
+               OR EXISTS (
+                   SELECT 1
+                   FROM inscricao i
+                   WHERE i.ins_pas_id = p.pas_id
+                   AND i.ins_uti_id = ?
+                   AND i.ins_estado = 'confirmada'
+                )
+            )`,
+            [req.utilizadorId, req.utilizadorId],
+        );
+
+        const linha = linhas[0];
+
+        const total = Number(linha.passeiosTerminados);
+        const comDistancia = Number(linha.passeiosComDistancia);
+
+        return res.json({
+            passeiosTerminados : total,
+            distanciaKm: Number(linha.distanciaKm),
+            passeiosComDistancia: comDistancia,
+            passeiosSemDistancia: total - comDistancia,
+        });
+    } catch (erro) {
+        console.error('Erro ao carregar estatísticas:', erro);
+
+        return res.status(500).json({
+            mensagem: 'Não foi possivel carregar as estatísticas.',
         });
     }
 });

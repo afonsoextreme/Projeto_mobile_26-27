@@ -279,17 +279,12 @@ class _AuthScreenState extends State<AuthScreen> {
                     ),
                     const SizedBox(height: 12),
                     TextButton(
-                      onPressed: alternarFormulario, 
+                      onPressed: _aEnviar ? null : alternarFormulario, 
                       child: Text(
                         _registo
                             ? 'Já tens conta? Entrar'
                             : 'Não tens conta? Registar',
                       ),
-                    ),
-                    const SizedBox(height: 16),
-                    const Text(
-                      'Protótipo: login e registo simulados.',
-                      textAlign: TextAlign.center,
                     ),
                   ],
                 ), 

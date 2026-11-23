@@ -107,9 +107,6 @@ class GaragemStore {
 
       if(resposta.statusCode == 204) return null;
 
-      print('Garagem: $metodo ${uri.path}');
-      print('Código HTTP: ${resposta.statusCode}');
-      print('Tipo de resposta: ${resposta.headers['content-type']}');
       final dynamic dados;
 
       try {
