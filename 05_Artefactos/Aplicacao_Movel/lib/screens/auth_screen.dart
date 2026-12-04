@@ -71,8 +71,32 @@ class _AuthScreenState extends State<AuthScreen> {
       );
 
       if(!mounted) return;
+
+      final messenger = ScaffoldMessenger.of(context);
+      final mensagem = _registo
+          ? 'Conta criada e sessão iniciada com sucesso!'
+          : 'Sessão iniciada com sucesso!';
       
       Navigator.of(context).pop(true);
+
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Row(
+              children: [
+                const Icon(
+                  Icons.check_circle_outline,
+                  color: Colors.white,
+                ),
+                const SizedBox(width: 12),
+                Expanded(child: Text(mensagem))
+              ],
+            ),
+            backgroundColor: Colors.green.shade700,
+            duration: const Duration(seconds: 3),
+          ),
+        );
     } on AuthException catch (erro) {
       if (!mounted) return;
 
@@ -267,14 +291,27 @@ class _AuthScreenState extends State<AuthScreen> {
                     const SizedBox(height: 24),
                     FilledButton.icon(
                       onPressed: _aEnviar ? null : submeter,
-                      icon: Icon(
-                        _registo ? Icons.person_add_outlined : Icons.login,
-                      ), 
-                      label: Text(_aEnviar
-                                      ?'Aguarda...'
-                                      :_registo
-                                          ? 'Criar Conta' 
-                                          : 'Entrar'
+                      icon: _aEnviar
+                          ? const SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                              ),
+                            )
+                          : Icon (
+                              _registo
+                                  ? Icons.person_add_outlined
+                                  : Icons.login,
+                            ),
+                      label: Text(
+                        _aEnviar
+                              ? _registo
+                                  ? 'A criar conta...'
+                                  : 'A iniciar sessão'
+                              :_registo
+                                  ? 'Criar Conta' 
+                                  : 'Entrar'
                       ),
                     ),
                     const SizedBox(height: 12),

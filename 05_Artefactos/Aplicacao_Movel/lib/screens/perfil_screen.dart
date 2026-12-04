@@ -141,6 +141,44 @@ class _PerfilScreenState extends State<PerfilScreen> {
     ];
   }
 
+  Future <void> _terminarSessao() async {
+    if(!SessaoStore.iniciada.value) return;
+    
+    try {
+      await SessaoStore.sair();
+    } catch (_) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Não foi possivel terminar a sessão. Tenta novamente.'),
+        ),
+      );
+      return;
+    }
+
+    if (!mounted) return;
+
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(
+          content: Row(
+            children: [
+              Icon(
+                Icons.check_circle_outline,
+                color: Colors.white,
+              ),
+              SizedBox(width: 12),
+              Expanded(child: Text('Sessao terminada.'),
+              ),
+            ],
+          ),
+          duration: Duration(seconds: 3),
+        )
+      );
+  }
+
   @override
   Widget build(BuildContext context){
     final temSessao = SessaoStore.iniciada.value;
@@ -149,13 +187,35 @@ class _PerfilScreenState extends State<PerfilScreen> {
       padding: const EdgeInsets.all(20),
       children: [
         Center(
-          child: CircleAvatar(
-            radius: 45,
-            backgroundColor: Theme.of(context).colorScheme.primary,
-            child: const Icon(
-              Icons.person,
-              size: 50,
-              color: Colors.white,
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 300),
+            transitionBuilder: (child, animation) {
+              return FadeTransition(
+                opacity: animation,
+                child: ScaleTransition(
+                  scale: Tween<double>(
+                    begin: 0.85,
+                    end: 1.0,
+                  ).animate(animation),
+                  child: child,
+                ),
+              );
+            },
+            child: CircleAvatar(
+              key: ValueKey<bool>(temSessao),
+              radius: 45,
+              backgroundColor: temSessao 
+                  ? Theme.of(context).colorScheme.primary
+                  : Theme.of(context).colorScheme.surfaceContainerHighest,
+              child: Icon(
+                temSessao
+                    ? Icons.person
+                    : Icons.person_outline,
+                size: 50,
+                color: temSessao
+                    ? Colors.white
+                    : Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
             ),
           ),
         ),
@@ -190,7 +250,7 @@ class _PerfilScreenState extends State<PerfilScreen> {
           _mostrarEstatisticas(),
           const SizedBox(height: 24),
           OutlinedButton.icon(
-            onPressed: SessaoStore.sair,
+            onPressed: _terminarSessao,
             icon: const Icon(Icons.logout), 
             label: const Text('Terminar sessão'),
           ),

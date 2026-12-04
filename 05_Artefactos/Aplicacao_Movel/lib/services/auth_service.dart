@@ -83,7 +83,7 @@ class AuthService {
       throw const AuthException('Dados de sessão invalidos');
     }
 
-    SessaoStore.entrar(
+    await SessaoStore.entrar(
       idUtilizador: utilizador['id'] as int, 
       nomeUtilizador: utilizador['nome'] as String, 
       emailUtilizador: utilizador['email'] as String, 

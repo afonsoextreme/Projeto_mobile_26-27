@@ -2,13 +2,22 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:ridesync/models/passeio.dart';
 import 'package:ridesync/services/sessao_store.dart';
+import 'package:ridesync/models/veiculo.dart';
 
 class PasseiosService {
-  static const String baseUrl = 'http://localhost:3000';
+  static const String baseUrl = 'http://192.168.68.102:3000';
 
   static Future<List<Passeio>> listarPasseios() async {
+    final token = SessaoStore.token;
+
     final resposta = await http
-        .get(Uri.parse('$baseUrl/api/passeios'))
+        .get(
+          Uri.parse('$baseUrl/api/passeios'),
+          headers: {
+            if (token != null && token.isNotEmpty)
+              'Authorization': 'Bearer $token',
+          }
+        )
         .timeout(const Duration(seconds: 10));
     if(resposta.statusCode != 200){
       throw Exception(
@@ -33,7 +42,17 @@ class PasseiosService {
         destino: json['destino'] as String, 
         dataHora: DateTime.parse(json['data'] as String).toLocal(), 
         limiteParticipantes: json['limiteParticipantes'] as int,
-        participantesBase: json['participantes'] as int? ?? 1,
+        participantesBase: (json['participantes'] as num).toInt(),
+        inscrito: json['inscrito'] == 1 || json['inscrito'] == true,
+        veiculoSelecionado: json['veiculoId'] == null
+            ? null
+            : Veiculo(
+                id: json['veiculoId'] as int,
+                tipo: json['veiculoTipo'] as String, 
+                marca: json['veiculoMarca'] as String, 
+                modelo: json['veiculoModelo'] as String, 
+                matricula: json['veiculoMatricula'] as String,
+              ),
         estado: switch(json['estado']){
           'emCurso' => EstadoPasseio.emCurso,
           'terminado' => EstadoPasseio.terminado,
@@ -94,6 +113,7 @@ class PasseiosService {
       return passeio.copywith(
         id: json['id'] as int,
         estado: EstadoPasseio.agendado,
+        souOrganizador: true,
       );
     }
   
@@ -146,4 +166,143 @@ class PasseiosService {
 
     return passeio.copywith(estado: estado);
   }
+
+  static Future<Passeio> alterarInscricao(
+    Passeio passeio, {
+      required Veiculo? veiculo,
+    }) async {
+      final token = SessaoStore.token;
+      final id = passeio.id;
+
+      if (token == null || token.isEmpty) {
+        throw Exception('Inicia sessao para continuar.');
+      }
+      if (id == null) {
+        throw Exception('Este passeio ainda não foi guardado');
+      }
+      if (veiculo != null && veiculo.id == null) {
+        throw Exception('Escolhe um veiculo da tua garagem.');
+      }
+
+      final resposta = await http
+          .put(
+            Uri.parse('$baseUrl/api/passeios/$id/inscricao'),
+            headers: {
+              'Content-Type': 'application/json; charset=UTF-8',
+              'Authorization': 'Bearer $token',
+            },
+            body: jsonEncode({'veiculoId': veiculo?.id}),
+          )
+          .timeout(const Duration(seconds: 10));
+      if (SessaoStore.token != token) {
+        throw Exception('A sessao mudou. Volta a abrir o passeio.');
+      }
+
+      if (resposta.statusCode == 401) {
+        throw Exception('A sessão expirou. Entra novamente.');
+      }
+
+      final Object? dados;
+      try {
+        dados = jsonDecode(utf8.decode(resposta.bodyBytes));
+      } on FormatException {
+        throw Exception(
+          'Não foi possível confirmar a inscrição (HTTP ${resposta.statusCode}).',
+        );
+      }
+
+      if (resposta.statusCode != 200) {
+        final mensagem = dados is Map<String, dynamic> ? dados['mensagem'] : null;
+        throw Exception(
+          mensagem is String ? mensagem : 'Não foi possivel alterar a inscrição.',
+        );
+      }
+
+      if (dados is! Map<String, dynamic> ||
+          dados['inscrito'] is! bool ||
+          dados['participantes'] is! int) {
+        throw Exception('Não foi possivel confirmar a alteração da inscrição.');
+      }
+
+      return passeio.copywith(
+        inscrito: dados['inscrito'] as bool,
+        participantesBase: dados['participantes'] as int ,
+
+        veiculoSelecionado: veiculo,
+      );
+    }
+
+    static Future<String> gerarConvite(int passeioId) async {
+      final dados = await _pedidoConvite('/api/passeios/$passeioId/convite');
+      final codigo = dados['codigo'];
+
+      if (codigo is! String || codigo.isEmpty) {
+        throw Exception('O servidor não devolveu um codigo de convite.');
+      }
+
+      return 'ridesync:convite:$codigo';
+    }
+
+    static Future<int> abrirConvite(String qr) async {
+      final resultado = RegExp(r'^ridesync:convite:([a-f0-9]{32})$')
+          .firstMatch(qr.trim());
+
+      if(resultado == null) {
+        throw Exception('Este QR não é um convite do RideSync');
+      }
+
+      final dados = await _pedidoConvite(
+        '/api/convites/abrir',
+        corpo: {'codigo': resultado.group(1)},
+      );
+
+      final id = dados['passeioId'];
+      if (id is! int) {
+        throw Exception('Não foi possivel identificar o passeio');
+      }
+
+      return id;
+    }
+
+    static Future<Map<String, dynamic>> _pedidoConvite(
+      String caminho, {
+        Map<String, dynamic>? corpo,
+      }) async {
+        final token = SessaoStore.token;
+
+        if (token == null || token.isEmpty) {
+          throw Exception('Inicia sessão para continuar.');
+        }
+
+        final resposta = await http
+            .post(
+              Uri.parse('$baseUrl$caminho'),
+              headers: {
+                'Authorization': 'Bearer $token',
+                'Content-Type': 'application/json; charset=UTF-8',
+              },
+              body: jsonEncode(corpo ?? <String, dynamic>{}),
+            )
+            .timeout(const Duration(seconds: 10));
+        
+        if (SessaoStore.token != token) {
+          throw Exception('A sessão mudou. Tenta novamente.');
+        }
+
+        final Object? dados;
+        try {
+          dados = jsonDecode(utf8.decode(resposta.bodyBytes));
+        } on FormatException {
+          throw Exception('Não foi possivel abrir o convite (HTTP ${resposta.statusCode}).');
+        }
+
+        if (resposta.statusCode != 200 || dados is! Map<String, dynamic>) {
+          final mensagem = dados is Map<String, dynamic> ? dados['mensagem'] : null;
+          throw Exception(
+            mensagem is String ? mensagem : 'Não foi possivel concluir o pedido.',
+          );
+        }
+
+        return dados;
+      }
 }

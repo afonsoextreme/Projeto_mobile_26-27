@@ -6,6 +6,7 @@ import 'detalhes_passeio_screen.dart';
 import 'package:ridesync/services/passeios_service.dart';
 import 'package:ridesync/services/verificar_sessao.dart';
 import 'package:ridesync/services/sessao_store.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
 
 class PasseiosScreen extends StatefulWidget{
   const PasseiosScreen({super.key});
@@ -138,7 +139,9 @@ class _PasseioScreenState extends State<PasseiosScreen>{
 
     if(!mounted || passeioEditado == null) return;
 
-    final indice = passeios.indexOf(passeio);
+    final indice = passeio.id == null
+        ? passeios.indexOf(passeio)
+        : passeios.indexWhere((item) => item.id == passeio.id);
     
     if(indice == -1) return;
 
@@ -218,6 +221,58 @@ class _PasseioScreenState extends State<PasseiosScreen>{
     );
   }
 
+  Future<void> _lerConvite() async {
+    if (!verificarSessao(context)) return;
+
+    var leuCodigo = false;
+
+    final qr = await Navigator.of(context).push<String>(
+      MaterialPageRoute(
+        builder: (scannerContext) => Scaffold(
+          appBar: AppBar (title: const Text('Ler convite QR')),
+          body: MobileScanner(
+            onDetect: (captura) {
+              if (leuCodigo) return;
+
+              for (final barcode in captura.barcodes) {
+                final valor = barcode.rawValue;
+                if (valor == null || valor.isEmpty) continue;
+
+                leuCodigo = true;
+                Navigator.of(scannerContext).pop(valor);
+                return; 
+              }
+            },
+          ),
+        ),
+      ),
+    );
+
+    if (!mounted || qr == null) return;
+
+    try {
+      final id = await PasseiosService.abrirConvite(qr);
+      final lista = await PasseiosService.listarPasseios();
+
+      if (!mounted) return;
+
+      for (final passeio in lista) {
+        if (passeio.id == id) {
+          abrirDetalhes(passeio);
+          return;
+        }
+      }
+
+      throw Exception('O passeio já não está disponivel.');
+    } catch (erro) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(erro.toString().replaceFirst('Exception ', ''))),
+      );
+    }
+  }
+
   void abrirDetalhes(Passeio passeio){
       Navigator.of(context).push<void>(
         MaterialPageRoute(
@@ -226,7 +281,9 @@ class _PasseioScreenState extends State<PasseiosScreen>{
             onAtualizar: (atualizado) {
               if(!mounted) return;
 
-              final indice = passeios.indexOf(passeio);
+              final indice = passeio.id == null
+                  ? passeios.indexOf(passeio)
+                  : passeios.indexWhere((item) => item.id == passeio.id);
               if(indice == -1) return;
 
               setState(() {
@@ -264,6 +321,11 @@ class _PasseioScreenState extends State<PasseiosScreen>{
               : criarPasseio, 
           icon: const Icon(Icons.add),
           label: const Text('Criar Passeio'),
+        ),
+        OutlinedButton.icon(
+          onPressed: _lerConvite,
+          icon: const Icon(Icons.qr_code_scanner), 
+          label: const Text('Ler convite QR'),
         ),
         const SizedBox(height: 30),
         const Text(

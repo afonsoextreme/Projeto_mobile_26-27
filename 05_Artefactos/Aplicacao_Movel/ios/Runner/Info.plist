@@ -68,5 +68,7 @@
 	</array>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>O Ridesync usa a tua localização para mostrar a tua posição no mapa durante o passeio.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>O Ridesync usa a camera para ler convites de passeios</string>
 </dict>
 </plist>

@@ -98,7 +98,7 @@ class GaragemStore {
 
       if(resposta.statusCode == 401) {
         limpar();
-        SessaoStore.sair();
+        await SessaoStore.sair();
 
         throw const GaragemException(
           'A sessão expirou. Entra novamente.',

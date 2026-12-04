@@ -29,7 +29,10 @@ async function obterJson(url) {
     });
 
     if (!resposta.ok) {
-        throw new Error(`Serviço de mapas: HTTP ${resposta.status}`);
+        const detalhe = await resposta.text();
+        throw new Error(
+            `Serviço de mapas: HTTP ${resposta.status} - ${detalhe}`,
+        );
     }
 
     return resposta.json();
@@ -182,6 +185,93 @@ router.get('/:id/percurso', exigirSessao, async (req, res) => {
             mensagem: erro.status === 422
                 ? erro.message
                 : 'Não foi possivel calcular o percurso. Tenta novamente.',
+        });
+    }
+});
+
+router.post('/:id/regresso',exigirSessao, async (req, res) => {
+    const id = Number(req.params.id);
+    const { origem, destino } = req.body ?? {};
+
+    function coordenadaValida(ponto) {
+        return ponto &&
+            typeof ponto.latitude === 'number' &&
+            typeof ponto.longitude === 'number' &&
+            Number.isFinite(ponto.latitude) &&
+            Number.isFinite(ponto.longitude) &&
+            Math.abs(ponto.latitude) <= 90 &&
+            Math.abs(ponto.longitude) <= 180;
+    }
+
+    if (
+        !Number.isSafeInteger(id) ||
+        id < 1 ||
+        !coordenadaValida(origem) ||
+        !coordenadaValida(destino)
+    ) {
+        return res.status(400).json({
+            mensagem: 'Não foi possivel identificar a localização.',
+        });
+    }
+
+    try {
+        const[passeios] = await db.execute(
+            `SELECT pas_estado AS estado
+            FROM passeio
+            WHERE pas_id = ?`,
+            [id],
+        );
+
+        if (passeios.length === 0) {
+            return res.status(404).json({
+                mensagem: 'O passeio já não existe.',
+            });
+        }
+        
+        if (passeios[0].estado !== 'emCurso') {
+            return res.status(409).json({
+                mensagem: 'O passeio já não está em curso.',
+            });
+        }
+
+        const coordenadas =
+            `${origem.longitude},${origem.latitude};`+
+            `${destino.longitude},${destino.latitude}`;
+            
+        const url = new URL(
+            `/route/v1/driving/${coordenadas}`,
+            routingUrl,
+        );
+
+        url.searchParams.set('overview','full');
+        url.searchParams.set('geometries','geojson');
+        url.searchParams.set('steps','false');
+        
+        url.searchParams.set('radiuses','100;40');
+
+        const resultado = await obterJson(url);
+        const rota = resultado.routes?.[0];
+
+        if (
+            resultado.code !== 'Ok' ||
+            !Array.isArray(rota?.geometry?.coordinates) ||
+            rota.geometry.coordinates.length < 2
+        ) {
+            return res.status(422).json({
+                mensagem: 'Não foi possivel encontrar um caminho de regresso.',
+            });
+        }
+
+        return res.json({
+            coordenadas: rota.geometry.coordinates,
+            distanciaMetros: rota.distance,
+            duracaoSegundos: rota.duration,
+        });
+    } catch (erro) {
+        console.error('Erro ao caluclar regresso:', erro.message);
+
+        return res.status(502).json ({
+            mensagem: 'Não foi possivel calcular o regresso. Vamos tentar novamente.',
         });
     }
 });

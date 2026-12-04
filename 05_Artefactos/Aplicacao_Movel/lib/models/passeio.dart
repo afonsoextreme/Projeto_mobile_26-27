@@ -22,8 +22,8 @@ class Passeio {
   final Veiculo? veiculoSelecionado;
   final int? id;
 
-  int get participantes => participantesBase + (inscrito ? 1 : 0);
-
+  int get participantes => participantesBase;
+  
   bool get cancelado => estado == EstadoPasseio.cancelado;
   bool get agendado => estado == EstadoPasseio.agendado;
   bool get emCurso => estado == EstadoPasseio.emCurso;
@@ -67,6 +67,7 @@ class Passeio {
     bool? inscrito,
     Veiculo? veiculoSelecionado,
     int? id,
+    bool? souOrganizador,
   }) {
     return Passeio(
       nome: nome, 
@@ -81,7 +82,7 @@ class Passeio {
       participantesBase: participantesBase ?? this.participantesBase,
       inscrito: inscrito ?? this.inscrito,
       veiculoSelecionado: veiculoSelecionado ?? this.veiculoSelecionado,
-      souOrganizador: souOrganizador,
+      souOrganizador: souOrganizador ?? this.souOrganizador,
       id: id ?? this.id,
     );
   }

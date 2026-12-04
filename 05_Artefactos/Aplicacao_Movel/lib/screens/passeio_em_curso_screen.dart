@@ -11,6 +11,7 @@ import 'package:ridesync/services/verificar_sessao.dart';
 import 'package:ridesync/services/passeios_service.dart';
 import 'package:http/http.dart' as http;
 import 'package:ridesync/services/sessao_store.dart';
+import 'dart:math' as math;
 
 class PasseioEmCursoScreen extends StatefulWidget{
   final Passeio passeio;
@@ -43,13 +44,304 @@ class _PasseioEmCursoScreenState extends State<PasseioEmCursoScreen> {
   String? _erroLocalizacao;
 
   List<LatLng> _pontosPercurso = [];
+  List<LatLng>_pontosRegresso = [];
   bool _aCarregarPercurso = false;
+  bool _aCalcularRegresso = false;
   String? _erroPercurso;
+  String? _erroRegresso;
+
+  DateTime? _inicioDesvio;
+  DateTime? _ultimoPedidoRegresso;
+  DateTime? _ultimaPosicaoAvaliada;
+
+  int _leiturasFora = 0;
+  int _leiturasDentro = 0;
+  int _versaoRegresso = 0;
 
   double? _distanciaKm;
   int? _duracaoMinutos;
   String? _partidaEncontrada;
   String? _destinoEncontrado;
+
+  ({double distancia, int segmento, double fracao}) _projetarNaLinha(
+    LatLng posicao,
+    List<LatLng> pontos,
+  ) {
+    var melhorDistancia = double.infinity;
+    var melhorSegmento = 0;
+    var melhorFracao = 0.0;
+
+    final escalaLongitude =
+        111320.0 * math.cos(posicao.latitude * math.pi / 180);
+    const escalaLatitude = 111320.0;
+
+    for (var i = 0; i < pontos.length - 1; i++) {
+      final a = pontos[i];
+      final b = pontos[i + 1];
+
+      final ax = (a.longitude - posicao.longitude) * escalaLongitude;
+      final ay = (a.latitude - posicao.latitude) * escalaLatitude;
+      final bx = (b.longitude - posicao.longitude) * escalaLongitude;
+      final by = (b.latitude - posicao.latitude) * escalaLatitude;
+
+      final dx = bx - ax;
+      final dy = by - ay;
+      final comprimentoQuadrado = dx * dx + dy * dy;
+
+      final fracao = comprimentoQuadrado == 0
+          ? 0.0
+          : (-(ax * dx + ay * dy) / comprimentoQuadrado)
+              .clamp(0.0, 1.0)
+              .toDouble();
+      
+      final x = ax + fracao * dx;
+      final y = ay + fracao * dy;
+      final distancia = math.sqrt(x * x + y * y);
+
+      if (distancia < melhorDistancia) {
+        melhorDistancia = distancia;
+        melhorSegmento = i;
+        melhorFracao = fracao;
+      } 
+    }
+
+    return (
+      distancia: melhorDistancia,
+      segmento: melhorSegmento,
+      fracao: melhorFracao,
+    );
+  }
+
+  LatLng _pontoDeRegresso(int segmento, double fracao) {
+    final a = _pontosPercurso[segmento];
+    final b = _pontosPercurso[segmento + 1];
+
+    var atual = LatLng(
+      a.latitude + (b.latitude - a.latitude) * fracao, 
+      a.longitude + (b.longitude - a.longitude) * fracao
+    );
+
+    var metrosRestantes = 150.0;
+
+    for (var i = segmento + 1; i < _pontosPercurso.length; i++) {
+      final seguinte = _pontosPercurso[i];
+
+      final metros = Geolocator.distanceBetween(
+        atual.latitude,
+        atual.longitude, 
+        seguinte.latitude, 
+        seguinte.longitude
+      );
+
+      if (metros > 0 && metros >= metrosRestantes) {
+        final proporcao = metrosRestantes / metros;
+
+        return LatLng(
+          atual.latitude +
+              (seguinte.latitude - atual.latitude) * proporcao, 
+          atual.longitude +
+              (seguinte.longitude - atual.longitude) * proporcao,
+        );
+      }
+
+      metrosRestantes -= metros;
+      atual = seguinte;
+    }
+
+    return _pontosPercurso.last;
+  }
+
+  void _aliviarDesvio(Position posicao) {
+    if (!mounted || 
+        !passeio.emCurso ||
+        !SessaoStore.iniciada.value ||
+        _pontosPercurso.length < 2) {
+      return;
+    }
+
+    final agora = DateTime.now();
+
+    if (!posicao.accuracy.isFinite ||
+        posicao.accuracy <= 0 ||
+        posicao.accuracy > 35 ||
+        agora.difference(posicao.timestamp).abs() >
+            const Duration(seconds: 15)) {
+      _inicioDesvio = null;
+      _leiturasFora = 0;
+      _leiturasDentro = 0;
+      return;
+    }
+
+    if (_ultimaPosicaoAvaliada != null &&
+        !posicao.timestamp.isAfter(_ultimaPosicaoAvaliada!)) {
+      return;
+    }
+    _ultimaPosicaoAvaliada = posicao.timestamp;
+
+    final local = LatLng(posicao.latitude, posicao.longitude);
+    final projecao = _projetarNaLinha(local, _pontosPercurso);
+
+    if (projecao.distancia <= 30) {
+      _leiturasDentro++;
+      _leiturasFora = 0;
+      _inicioDesvio = null;
+
+      if (_leiturasDentro >= 2) {
+        _versaoRegresso++;
+        
+        if (_pontosRegresso.isNotEmpty || _erroRegresso != null) {
+          setState(() {
+            _pontosRegresso = [];
+            _erroRegresso = null;
+          });
+        }
+      }
+      return;
+    }
+
+    _leiturasDentro = 0;
+
+    if (_pontosRegresso.length >= 2 && 
+        _projetarNaLinha(local, _pontosRegresso).distancia <= 40) {
+      _inicioDesvio = null;
+      _leiturasFora = 0;
+      return;
+    }
+
+    final limiteDesvio = math.max(60.0, posicao.accuracy * 2);
+
+    if (projecao.distancia <= limiteDesvio) {
+      _inicioDesvio = null;
+      _leiturasFora = 0;
+      return;
+    }
+
+    _inicioDesvio ??= agora;
+    _leiturasFora++;
+
+    if (_leiturasFora < 3 ||
+        agora.difference(_inicioDesvio!) < const Duration(seconds: 8) ||
+        _aCalcularRegresso) {
+      return;
+    }
+
+    if (_ultimoPedidoRegresso != null &&
+        agora.difference(_ultimoPedidoRegresso!) < 
+            const Duration(seconds: 30)) {
+      return;
+    }
+
+    final destino = _pontoDeRegresso(
+      projecao.segmento, 
+      projecao.fracao,
+    );
+
+    unawaited(_calcularRegresso(local, destino));
+  }
+
+  Future<void> _calcularRegresso(LatLng origem, LatLng destino) async {
+    final id = passeio.id;
+    final token = SessaoStore.token;
+
+    if (id == null || token == null || token.isEmpty) return;
+
+    final versao = ++_versaoRegresso;
+    _ultimoPedidoRegresso = DateTime.now();
+
+    setState(() {
+      _aCalcularRegresso = true;
+      _erroRegresso = null;
+      _pontosRegresso = [];
+    });
+
+    try {
+      final resposta = await http.post(
+        Uri.parse(
+          '${PasseiosService.baseUrl}/api/passeios/$id/regresso',
+        ),
+        headers: {
+          'Authorization': 'Bearer $token',
+          'Content-Type': 'application/json; charset=UTF-8',
+        },
+        body: jsonEncode({
+          'origem': {
+            'latitude': origem.latitude,
+            'longitude': origem.longitude,
+          },
+          'destino': {
+            'latitude': destino.latitude,
+            'longitude': destino.longitude,
+          },
+        }),
+      ).timeout(const Duration(seconds: 20));
+      debugPrint('Regresso: HTTP ${resposta.statusCode}');
+
+      if (!mounted ||
+          versao != _versaoRegresso ||
+          SessaoStore.token != token) {
+        return;
+      }
+
+      if (resposta.statusCode!= 200) {
+        throw Exception('HTTP ${resposta.statusCode}');
+      }
+
+      final dados = jsonDecode(
+        utf8.decode(resposta.bodyBytes),
+      ) as Map<String, dynamic>;
+
+      final pontos = (dados['coordenadas'] as List<dynamic>)
+          .map((item) {
+            final par = item as List <dynamic>;
+            return LatLng(
+              (par[1] as num).toDouble(), 
+              (par[0] as num).toDouble(),
+            );
+          })
+          .toList();
+      
+      if (pontos.length < 2) {
+        throw const FormatException('Regresso incompleto.');
+      }
+
+      final atual = _minhaPosicao;
+
+      if (atual == null ||
+          Geolocator.distanceBetween(
+                origem.latitude, 
+                origem.longitude, 
+                atual.latitude, 
+                atual.longitude,
+              ) >
+              100) {
+          return;
+        }
+
+        setState(() {
+          _pontosRegresso = pontos;
+        });
+    } catch (erro) {
+      if (!mounted ||
+          versao != _versaoRegresso||
+          SessaoStore.token != token){
+        return;
+      }
+
+      debugPrint('Erro ao calcular regresso: $erro');
+
+      setState(() {
+        _erroRegresso = 
+            'Não foi possivel calcular o regresso .'
+            'Vamos tentar novamente quando a localização atualizar.';
+      });
+    } finally {
+      if (mounted) {
+        setState(() {
+          _aCalcularRegresso = false;
+        });
+      }
+    }
+  }
 
   void _mostrarPercursoCompleto(){
     if(!_mapaPronto || _pontosPercurso.length < 2) return;
@@ -153,6 +445,8 @@ class _PasseioEmCursoScreenState extends State<PasseioEmCursoScreen> {
             'O cálculo demorou demasiado. Tenta novamente';
       });
     } catch (erro) {
+      if (!mounted) return;
+      
       debugPrint('Erro ao carregar percurso: $erro');
 
       setState(() {
@@ -195,6 +489,7 @@ class _PasseioEmCursoScreenState extends State<PasseioEmCursoScreen> {
     if (primeiraPosicao) {
       _centrarMapa();
     }
+    _aliviarDesvio(posicao);
   }
 
   void _centrarMapa() {
@@ -267,6 +562,10 @@ class _PasseioEmCursoScreenState extends State<PasseioEmCursoScreen> {
       if(!mounted) return;
 
       _receberPosicao(posicao);
+
+      setState(() {
+        _aLocalizar = false;
+      });
       
       if (_pontosPercurso.isEmpty) {
         await _carregarPercurso();
@@ -274,8 +573,45 @@ class _PasseioEmCursoScreenState extends State<PasseioEmCursoScreen> {
 
       if(!mounted) return;
 
+      if (passeio.emCurso &&
+          _pontosPercurso.length >= 2 &&
+          !_aCalcularRegresso) {
+        final posicaoAtual = await Geolocator.getCurrentPosition(
+          locationSettings: const LocationSettings(
+            accuracy: LocationAccuracy.high,
+            timeLimit: Duration(seconds: 20),
+          ),
+        );
+
+        if(!mounted) return;
+
+        _receberPosicao(posicaoAtual);
+
+        if (posicaoAtual.accuracy > 0 &&
+            posicaoAtual.accuracy <= 35) {
+          final origem = LatLng(
+            posicaoAtual.latitude, 
+            posicaoAtual.longitude
+          );
+
+          final projecao = _projetarNaLinha(origem, _pontosPercurso);
+          final limite = math.max(60.0, posicaoAtual.accuracy * 2);
+
+          if (projecao.distancia > limite && !_aCalcularRegresso) {
+            final destino = _pontoDeRegresso(
+              projecao.segmento, 
+              projecao.fracao,
+            );
+
+            await _calcularRegresso(origem, destino);
+
+            if(!mounted) return;
+          }
+        }
+      }
+
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) {
+        if (mounted) {
           _centrarMapa();
         }
       });
@@ -298,7 +634,7 @@ class _PasseioEmCursoScreenState extends State<PasseioEmCursoScreen> {
                 'A verifica as permissões e tenta novamente.';
           });
         },
-        cancelOnError: true,
+        cancelOnError: false,
       );
     } on TimeoutException{
       if(!mounted) return;
@@ -513,6 +849,34 @@ class _PasseioEmCursoScreenState extends State<PasseioEmCursoScreen> {
                   ],
                 ),
               ),
+            if (_aCalcularRegresso)
+              const Padding(
+                padding: EdgeInsets.all(8),
+                child: Text(
+                  'A procurar um caminho de regresso ao percurso...',
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            
+            if (_pontosRegresso.isNotEmpty)
+              const Padding(
+                padding: EdgeInsets.all(8),
+                child: Text(
+                  'Laranja: percurso do passeio - Roxo: caminho de regresso',
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            if (_erroRegresso != null)
+              Padding(
+                padding: const EdgeInsets.all(8),
+                child: Text(
+                  _erroRegresso!,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.error,
+                  ),
+                ),
+              ),
             Expanded(
               child: FlutterMap(
                 mapController: _mapController,
@@ -582,6 +946,16 @@ class _PasseioEmCursoScreenState extends State<PasseioEmCursoScreen> {
                       ],
                     ),
                   ],
+                  if (_pontosRegresso.length >= 2)
+                    PolylineLayer(
+                      polylines: [
+                        Polyline(
+                          points: _pontosRegresso,
+                          strokeWidth: 6,
+                          color: Colors.purple,
+                        ),
+                      ],
+                    ),
                   if(_minhaPosicao != null)
                   MarkerLayer(
                     markers: [

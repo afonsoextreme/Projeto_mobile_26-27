@@ -5,6 +5,7 @@ import 'package:ridesync/services/garagem_store.dart';
 import 'package:ridesync/services/verificar_sessao.dart';
 import 'passeio_em_curso_screen.dart';
 import 'package:ridesync/services/passeios_service.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 
 class DetalhesPasseioScreen extends StatefulWidget {
   final Passeio passeio;
@@ -23,6 +24,8 @@ class DetalhesPasseioScreen extends StatefulWidget {
   class _DetalhesPasseioScreenState extends State<DetalhesPasseioScreen> {
     late Passeio passeio;
     bool _aIniciar = false;
+    bool _aGuardarInscricao = false;
+    bool _aGerarConvite = false;
 
     Veiculo? get _veiculoSelecionado => passeio.veiculoSelecionado;
     int get participantes => passeio.participantes;
@@ -41,19 +44,16 @@ class DetalhesPasseioScreen extends StatefulWidget {
       widget.onAtualizar(atualizado);
     }
 
-    void confirmarParticipacao(){
-      if(!verificarSessao(context)) return;
-      if(!passeio.agendado || 
-         passeio.inscrito ||
-         passeio.souOrganizador){
+    Future <void> confirmarParticipacao() async {
+      if(_aGuardarInscricao || !verificarSessao(context)) return;
+      if(!passeio.agendado || passeio.inscrito || passeio.souOrganizador){
        return;
       }
 
       if(passeio.participantes >= passeio.limiteParticipantes) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Este Passeio ja está lotado'),
-          ),
+            content: Text('Este Passeio ja está lotado')),
         );
         return;
       }
@@ -71,28 +71,103 @@ class DetalhesPasseioScreen extends StatefulWidget {
         return;
       }
 
-      atualizarPasseio(passeio.copywith(inscrito: true));
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Participação confirmada!'),
-        ),
-      );
+      await _guardarInscricao(veiculo, 'Participação confirmada!');      
     }
 
-    void cancelarParticipacao() {
-      if(!verificarSessao(context)) return;
-      if(!passeio.inscrito || !passeio.agendado) return;
+    Future<void> cancelarParticipacao() async {
+      if(_aGuardarInscricao || !verificarSessao(context)) return;
+      if(!passeio.inscrito || !passeio.agendado || passeio.souOrganizador) {
+        return;
+      }
 
-      atualizarPasseio(passeio.copywith(inscrito: false));
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-
-          content: Text('Participação Cancelada'),
-        ),
-      );
+      await _guardarInscricao(null, 'Participação Cancelada.');
     }
+
+    Future<void> _guardarInscricao(Veiculo? veiculo, String mensagem) async{
+      if (_aGuardarInscricao) return;
+
+      setState(() => _aGuardarInscricao = true);
+
+      try {
+        final atualizado = await PasseiosService.alterarInscricao(
+         passeio,
+         veiculo: veiculo,
+        );
+
+        if (!mounted) return;
+        atualizarPasseio(atualizado);
+
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(mensagem)),
+        );
+      } catch (erro) {
+        if(!mounted) return;
+
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(erro.toString().replaceFirst('Exception: ', '')),
+          ),
+        );
+      } finally {
+        if (mounted) {
+          setState(() => _aGuardarInscricao = false);
+        }
+      }
+    }
+
+    Future<void> _mostrarConvite() async {
+      final id = passeio.id;
+
+      if (_aGerarConvite || id == null) return;
+      if (!verificarSessao(context)) return;
+
+      setState(() => _aGerarConvite = true);
+
+      try {
+        final qr = await PasseiosService.gerarConvite(id);
+
+        if(!mounted) return;
+
+        await showDialog<void>(
+          context: context, 
+          builder: (context) => AlertDialog(
+            title: const Text('Convite para o passeio'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox(
+                    width: 200,
+                    height: 200,
+                    child: QrImageView(
+                      data: qr,
+                      size: 200,
+                      backgroundColor: Colors.white,
+                    ),
+                  ),
+                  const Text('Lê este QR na opção Ler Convite QR do RideSync.'),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(), 
+                child: const Text('Fechar'),
+              ),
+            ],
+          ),
+        );
+      } catch (erro) {
+        if (!mounted) return;
+
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(erro.toString().replaceFirst('Exception:', ''))),
+        );
+      } finally {
+        if (mounted) setState(() => _aGerarConvite = false);
+      }
+    }
+
     Future<void> iniciarPasseio() async {
       if(_aIniciar) return;
       if(!verificarSessao(context)) return;
@@ -271,6 +346,10 @@ class DetalhesPasseioScreen extends StatefulWidget {
 
     if(!mounted || escolhido == null) return;
 
+    if(passeio.inscrito && !passeio.souOrganizador) {
+      await _guardarInscricao(escolhido, 'Veiculo atualizado');
+      return;
+    }
     atualizarPasseio(passeio.copywith(veiculoSelecionado: escolhido),);
   }
 
@@ -353,7 +432,7 @@ class DetalhesPasseioScreen extends StatefulWidget {
 
               if(passeio.agendado)
                 FilledButton.icon(
-                  onPressed: escolherVeiculo, 
+                  onPressed: _aGuardarInscricao ? null : escolherVeiculo, 
                   icon: const Icon(Icons.directions_car_outlined),
                   label: Text(
                     _veiculoSelecionado == null
@@ -374,13 +453,13 @@ class DetalhesPasseioScreen extends StatefulWidget {
               if(passeio.agendado && !passeio.souOrganizador)
                 if(passeio.inscrito)
                   OutlinedButton.icon(
-                    onPressed: cancelarParticipacao,
+                    onPressed: _aGuardarInscricao ? null : cancelarParticipacao,
                     icon: const Icon(Icons.person_remove_outlined), 
                     label: Text('Cancelar Participação'),
                   )
                 else
                   FilledButton.icon(
-                    onPressed: participantes >= passeio.limiteParticipantes
+                    onPressed: _aGuardarInscricao || participantes >= passeio.limiteParticipantes
                         ? null
                         :confirmarParticipacao,
                     icon: const Icon(Icons.person_add_outlined), 
@@ -400,7 +479,14 @@ class DetalhesPasseioScreen extends StatefulWidget {
                     style: TextStyle(color: Colors.green),
                   ),
                 ),
-                
+              
+              if (passeio.souOrganizador && passeio.agendado)
+                OutlinedButton.icon(
+                  onPressed: _aGerarConvite ? null :_mostrarConvite, 
+                  icon: const Icon(Icons.qr_code),
+                  label: const Text('Gerar QR de convite'),
+                ),
+
               if (passeio.souOrganizador && passeio.agendado)
                 FilledButton.icon(
                   onPressed: _aIniciar ? null : iniciarPasseio, 
