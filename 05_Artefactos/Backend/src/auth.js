@@ -176,4 +176,102 @@ function exigirSessao(req, res, next) {
     return next();
 }
 
+async function obterTipoId(id) {
+    const [[perfil]] = await db.execute(
+        `SELECT uti_nome AS nome,
+                uti_email AS email,
+                uti_telemovel AS telemovel,
+                uti_localidade AS localidade
+         FROM utilizador
+        WHERE uti_id = ?`,
+        [id],
+    );
+
+    return perfil
+}
+
+function responderPerfil(res, perfil) {
+    if(!perfil) {
+        return res.status(404).json({
+            mensagem: 'Perfil não encontrado.',
+        });
+    }
+
+    return res.set('Cache-Control', 'private, no-store').json(perfil);
+}
+
+function erroPerfil(res, erro) {
+    console.error('Erro no perfil:', erro.message);
+
+    return res.status(500).json({
+        mensagem: 'Não foi possivel concluir o pedido.',
+    });
+}
+
+async function obterPerfil(id) {
+    const[[perfil]] = await db.execute(
+        `SELECT uti_nome AS nome,
+                uti_email AS email,
+                uti_telemovel AS telemovel,
+                uti_localidade AS localidade
+           FROM utilizador
+          WHERE uti_id = ?`,
+        [id],
+    );
+
+    return perfil;
+}
+
+router.get('/perfil', exigirSessao, async (req, res) => {
+    try {
+        return responderPerfil(res, await obterPerfil(req.utilizadorId));
+    } catch (erro) {
+        return erroPerfil(res, erro);
+    }
+});
+
+router.put('/perfil', exigirSessao, async (req, res) => {
+    const { nome, telemovel, localidade } = req.body ?? {};
+
+    if (typeof nome !== 'string' || !nome.trim() || nome.trim().length > 60) {
+        return res.status(400).json({
+            mensagem: 'Introduz um nome com 1 a 60 carateres.',
+        });
+    } 
+
+    if (
+        typeof telemovel !== 'string' ||
+        telemovel.trim().length > 15 ||
+        (telemovel.trim() && !/^\+?[0-9][0-9 ()-]*$/.test(telemovel.trim()))
+    ) {
+        return res.status(400).json({
+            mensagem: 'Introduz um numero de telemóvel válido, com até 15 caracteres.',
+        });
+    }
+
+    if (typeof localidade !== 'string' || localidade.trim().length > 40) {
+        return res.status(400).json({
+            mensagem: 'A localidade pode ter até 40 caracteres.',
+        });
+    }
+
+    try {
+        await db.execute(
+            `UPDATE utilizador
+                SET uti_nome = ?, uti_telemovel = ?, uti_localidade = ?
+              WHERE uti_id = ?`,
+            [
+                nome.trim(),
+                telemovel.trim() || null,
+                localidade.trim() || null,
+                req.utilizadorId,
+            ],
+        );
+
+        return responderPerfil(res, await obterPerfil(req.utilizadorId));
+    } catch (erro) {
+        return erroPerfil(res, erro);
+    }
+});
+
 module.exports = {authRouter: router, exigirSessao};

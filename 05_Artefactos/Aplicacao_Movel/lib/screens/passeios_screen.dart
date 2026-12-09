@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'dart:async';
 import 'package:ridesync/models/passeio.dart';
 import 'package:ridesync/widgets/passeio_card.dart';
 import 'criar_passeio_screen.dart';
@@ -21,12 +22,18 @@ class _PasseioScreenState extends State<PasseiosScreen>{
   bool _aCarregar = true;
   String? _erroCarregamento;
   int _versaoCarregamento = 0;
+  Timer? _timerLista;
+  bool _aAtualizarLista = false;
 
   @override
   void initState() {
     super.initState();
     SessaoStore.iniciada.addListener(_aoMudarSessao);
     carregarPasseios();
+    _timerLista = Timer.periodic(
+      const Duration(seconds: 5),
+       (_) => _atualizarLista(),
+    );
   }
 
   void _aoMudarSessao() {
@@ -36,6 +43,7 @@ class _PasseioScreenState extends State<PasseiosScreen>{
   @override
   void dispose() {
     SessaoStore.iniciada.removeListener(_aoMudarSessao);
+    _timerLista?.cancel();
     super.dispose();
   }
 
@@ -98,7 +106,9 @@ class _PasseioScreenState extends State<PasseiosScreen>{
       if (!mounted) return;
 
       setState(() {
-        passeios.add(passeioGuardado);
+        if (!passeios.any((passeio) => passeio.id == passeioGuardado.id)) {
+          passeios.add(passeioGuardado);
+        }
         passeios.sort(
           (a, b) => a.dataHora.compareTo(b.dataHora),
         );
@@ -206,7 +216,9 @@ class _PasseioScreenState extends State<PasseiosScreen>{
 
     if(!mounted || confirmar != true) return;
     
-    final indice = passeios.indexOf(passeio);
+    final indice = passeio.id == null
+        ? passeios.indexOf(passeio)
+        : passeios.indexWhere((item) => item.id == passeio.id);
 
     if (indice == -1) return;
 
@@ -219,6 +231,57 @@ class _PasseioScreenState extends State<PasseiosScreen>{
         content: Text('Passeio Cancelado.'),
       ),
     );
+  }
+
+  Future<void> _atualizarLista() async {
+    if (!mounted ||
+        _aCarregar ||
+        _aAtualizarLista ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+
+    _aAtualizarLista = true;
+    final versao = _versaoCarregamento;
+
+    try {
+      final resultado = await PasseiosService.listarPasseios();
+
+      if (!mounted ||
+          versao != _versaoCarregamento ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
+
+      final porId = {for(final passeio in resultado) passeio.id: passeio};
+
+      setState(() {
+        for (var i = 0; i < passeios.length; i++) {
+          final atual = passeios[i];
+          final remoto = porId[atual.id];
+
+          if(remoto == null || atual.cancelado) continue;
+
+          passeios[i] = atual.copywith(
+            estado: remoto.estado,
+            participantesBase: remoto.participantes,
+          );
+        }
+        final idsNaLista = passeios.map((passeio) => passeio.id).toSet();
+
+        for (final remoto in resultado) {
+          if (remoto.id != null && idsNaLista.add(remoto.id)) {
+            passeios.add(remoto);
+          }
+        }
+
+        passeios.sort((a, b) => a.dataHora.compareTo(b.dataHora));
+      });
+    } catch (erro) {
+      debugPrint('Erro ao atualizar a lista de passeios: $erro');
+    } finally {
+      _aAtualizarLista = false;
+    }
   }
 
   Future<void> _lerConvite() async {

@@ -40,6 +40,10 @@ class _PasseioEmCursoScreenState extends State<PasseioEmCursoScreen> {
 
   bool _aLocalizar = false;
   bool _mapaPronto = false;
+  bool _aSeguirPosicao = true;
+  double? _rumoGraus;
+
+  static const double _precisaoMaximaMetros = 50;
 
   String? _erroLocalizacao;
 
@@ -476,29 +480,47 @@ class _PasseioEmCursoScreenState extends State<PasseioEmCursoScreen> {
     if(!mounted) return;
 
     final primeiraPosicao = _minhaPosicao == null;
+    final rumo = posicao.heading;
+
+    if (posicao.accuracy > 0 &&
+        posicao.accuracy <= _precisaoMaximaMetros &&
+        posicao.speed >= 2 &&
+        rumo.isFinite &&
+        rumo < 360) {
+      _rumoGraus = rumo;
+    }
 
     setState(() {
-     _minhaPosicao = LatLng(
-        posicao.latitude, 
-        posicao.longitude,
-      );
+     _minhaPosicao = LatLng(posicao.latitude, posicao.longitude);
       _precisaoMetros = posicao.accuracy;
       _erroLocalizacao = null;
     });
 
-    if (primeiraPosicao) {
-      _centrarMapa();
-    }
+    _seguirPosicaoNoMapa(aproximar: primeiraPosicao);
     _aliviarDesvio(posicao);
   }
 
   void _centrarMapa() {
-    final posicao = _minhaPosicao;
-
-    if (!_mapaPronto || posicao == null) return;
-
-    _mapController.move(posicao, 16);
+    _aSeguirPosicao = true;
+    _seguirPosicaoNoMapa(aproximar: true);
   }
+
+  void _seguirPosicaoNoMapa({bool aproximar = false}) {
+    final posicao = _minhaPosicao;
+    if (!_mapaPronto || !_aSeguirPosicao || posicao == null) return;
+
+    final zoomAtual = _mapController.camera.zoom;
+    final zoom = aproximar ? math.max(16.0, zoomAtual) : zoomAtual;
+    final rumo = _rumoGraus;
+
+    if (rumo == null){
+      _mapController.move(posicao, zoom);
+      return;
+    }
+
+    _mapController.moveAndRotate(posicao, zoom, -rumo);
+  }
+
 
   Future<void> _ativarLocalizacao() async {
     if(_aLocalizar) return;
@@ -885,16 +907,19 @@ class _PasseioEmCursoScreenState extends State<PasseioEmCursoScreen> {
                   initialZoom: 12,
                   minZoom: 3,
                   maxZoom: 18,
+                  onPositionChanged: (_, temGesto){
+                    if (temGesto) _aSeguirPosicao = false;
+                  },
                   onMapReady: () {
                     _mapaPronto = true;
 
                     WidgetsBinding.instance.addPostFrameCallback((_){
                       if (!mounted) return;
 
-                      if (_pontosPercurso.isNotEmpty) {
-                        _mostrarPercursoCompleto();
+                      if (_aSeguirPosicao && _minhaPosicao != null) {
+                        _seguirPosicaoNoMapa(aproximar: true);
                       } else {
-                        _centrarMapa();
+                        _mostrarPercursoCompleto();
                       }
                     });
                   }

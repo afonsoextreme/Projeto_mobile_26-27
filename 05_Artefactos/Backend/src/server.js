@@ -8,14 +8,18 @@ const {authRouter, exigirSessao} = require('./auth');
 const veiculosRouter = require('./veiculos');
 const percursosRouter = require('./percursos');
 const { randomBytes, createHash } = require('node:crypto');
+const recuperacaoRouter = require('./recuperacao');
 
 
 
 app.use(cors());
 app.use(express.json());
 app.use('/api/auth', authRouter);
+app.use('/api/auth', recuperacaoRouter);
 app.use('/api/veiculos', veiculosRouter);
 app.use('/api/passeios', percursosRouter);
+
+
 
 app.get('/api/health',(req, res) => {
     res.json({
@@ -25,9 +29,7 @@ app.get('/api/health',(req, res) => {
 });
 
 
-app.get(
-    '/api/passeios',
-    (req, res, next) => {
+app.get('/api/passeios', (req, res, next) => {
         if (!req.headers.authorization) return next();
         return exigirSessao(req, res, next)
     },
@@ -35,36 +37,45 @@ app.get(
         try {
             const [passeiosBD] = await db.execute(`
                 SELECT
-                    p.pas_id AS id,
-                    p.pas_uti_id AS organizadorId,
+                    e.edi_id AS id,
+                    p.pas_id AS percursoId,
+                    organizador.par_uti_id AS organizadorId,
                     p.pas_nome AS nome,
                     COALESCE(p.pas_descricao, '') AS descricao,
                     p.pas_partida AS partida,
                     p.pas_destino AS destino,
-                    p.pas_data_hora AS data,
-                    p.pas_limite_participantes AS limiteParticipantes,
-                    p.pas_estado AS estado,
-                    (minha.ins_id IS NOT NULL) AS inscrito,
+                    e.edi_data_hora AS data,
+                    e.edi_limite_participantes AS limiteParticipantes,
+                    e.edi_estado AS estado,
+                    (minha.par_id IS NOT NULL) AS inscrito,
                     v.vei_id AS veiculoId,
-                    v.vei_tipo AS veiculoTipo,
+                    COALESCE(t.tve_nome, v.vei_tipo) AS veiculoTipo,
                     v.vei_marca AS veiculoMarca,
                     v.vei_modelo AS veiculoModelo,
                     v.vei_matricula AS veiculoMatricula,
                     (
                         SELECT COUNT(*)
-                        FROM inscricao i
-                        WHERE i.ins_pas_id = p.pas_id
-                          AND i.ins_estado = 'confirmada'
+                        FROM participacao i
+                        WHERE i.par_edi_id = e.edi_id
+                          AND i.par_estado = 'confirmada'
                     ) AS participantes
-                FROM passeio p
-                LEFT JOIN inscricao minha
-                    ON minha.ins_pas_id = p.pas_id
-                   AND minha.ins_uti_id = ?
-                   AND minha.ins_estado = 'confirmada'
+                FROM edicao e
+                JOIN passeio p ON p.pas_id = e.edi_pas_id
+                LEFT JOIN participacao organizador
+                    ON organizador.par_edi_id = e.edi_id
+                   AND organizador.par_tpa_id = (
+                       SELECT tpa_id FROM tipo_participacao WHERE tpa_nome = 'Organizador'
+                   )
+                   AND organizador.par_estado = 'confirmada'
+                LEFT JOIN participacao minha
+                    ON minha.par_edi_id = e.edi_id
+                   AND minha.par_uti_id = ?
+                   AND minha.par_estado = 'confirmada'
                 LEFT JOIN veiculo v
-                    ON v.vei_id = minha.ins_vei_id
-                    AND v.vei_uti_id = minha.ins_uti_id
-                ORDER BY p.pas_data_hora ASC
+                    ON v.vei_id = minha.par_vei_id
+                    AND v.vei_uti_id = minha.par_uti_id
+                LEFT JOIN tipo_veiculo t ON t.tve_id = v.vei_tve_id
+                ORDER BY e.edi_data_hora ASC
             `, [req.utilizadorId ?? null]);
 
             return res.set('Cache-Control', 'private, no-store').json(passeiosBD);
@@ -97,24 +108,21 @@ app.patch('/api/passeios/:id/estado', exigirSessao, async (req, res) => {
         const estadoAnterior =
             estado === 'emCurso' ? 'agendado' : 'emCurso';
 
-        const sql = estado === 'emCurso'
-            ? `UPDATE passeio
-                SET pas_estado = ?, pas_data_inicio = CURRENT_TIMESTAMP
-                WHERE pas_id = ?
-                  AND pas_uti_id = ?
-                  AND pas_estado = ?`
-            : `UPDATE passeio
-               SET pas_estado = ?, pas_data_fim = CURRENT_TIMESTAMP
-               WHERE pas_id = ?
-                 AND pas_uti_id = ?
-                 AND pas_estado = ?`;
+        const campoData = estado === 'emCurso' ? 'edi_data_inicio' : 'edi_data_fim';
 
-        const [resultado] = await db.execute(sql, [
-            estado,
-            id,
-            req.utilizadorId,
-            estadoAnterior,
-        ]);
+        const [resultado] = await db.execute(
+            `UPDATE edicao e
+             SET e.edi_estado = ?, e.${campoData} = CURRENT_TIMESTAMP
+             WHERE e.edi_id = ? AND e.edi_estado = ?
+               AND EXISTS (
+                   SELECT 1
+                   FROM participacao p
+                   JOIN tipo_participacao t ON t.tpa_id = p.par_tpa_id
+                   WHERE p.par_edi_id = e.edi_id AND p.par_uti_id = ?
+                     AND p.par_estado = 'confirmada' AND t.tpa_nome = 'Organizador'
+               )`,
+            [estado, id, estadoAnterior, req.utilizadorId],
+        );
 
         if (resultado.affectedRows === 1) {
             return res.json({id, estado});
@@ -122,11 +130,16 @@ app.patch('/api/passeios/:id/estado', exigirSessao, async (req, res) => {
 
         const [passeios] = await db.execute(
             `SELECT
-                pas_uti_id AS organizadorId,
-                pas_estado AS estado
-            FROM passeio
-            WHERE pas_id = ?`,
-            [id],
+                e.edi_estado AS estado,
+                EXISTS (
+                    SELECT 1 FROM participacao p
+                    JOIN tipo_participacao t ON t.tpa_id = p.par_tpa_id
+                    WHERE p.par_edi_id = e.edi_id AND p.par_uti_id = ?
+                      AND p.par_estado = 'confirmada' AND t.tpa_nome = 'Organizador'
+                ) AS podeOrganizar
+            FROM edicao e
+            WHERE e.edi_id = ?`,
+            [req.utilizadorId, id],
         );
 
         if (passeios.length === 0) {
@@ -137,7 +150,7 @@ app.patch('/api/passeios/:id/estado', exigirSessao, async (req, res) => {
 
         const passeio =passeios[0];
 
-        if (passeio.organizadorId !== req.utilizadorId) {
+        if (!Number(passeio.podeOrganizar)) {
             return res.status(403).json({
                 mensagem: 'Só o organizador pode alterar o estado.',
             });
@@ -167,19 +180,16 @@ app.get('/api/perfil/estatisticas',exigirSessao, async (req, res) => {
                 COUNT(*) AS passeiosTerminados,
                 COALESCE(SUM(p.pas_distancia_km), 0) AS distanciaKm,
                 COUNT(p.pas_distancia_km) AS passeiosComDistancia
-             FROM passeio p
-             WHERE p.pas_estado = 'terminado'
-               AND (
-               p.pas_uti_id = ?
-               OR EXISTS (
+             FROM edicao e
+             JOIN passeio p ON p.pas_id = e.edi_pas_id
+             WHERE e.edi_estado = 'terminado'
+               AND EXISTS (
                    SELECT 1
-                   FROM inscricao i
-                   WHERE i.ins_pas_id = p.pas_id
-                   AND i.ins_uti_id = ?
-                   AND i.ins_estado = 'confirmada'
-                )
-            )`,
-            [req.utilizadorId, req.utilizadorId],
+                   FROM participacao i
+                   WHERE i.par_edi_id = e.edi_id AND i.par_uti_id = ?
+                     AND i.par_estado = 'confirmada'
+               )`,
+            [req.utilizadorId],
         );
 
         const linha = linhas[0];
@@ -226,9 +236,9 @@ app.put('/api/passeios/:id/inscricao', exigirSessao, async (req, res) => {
         await ligacao.beginTransaction();
 
         const [[passeio]] = await ligacao.execute(
-            `SELECT pas_estado, pas_uti_id, pas_limite_participantes
-            FROM passeio
-            WHERE pas_id = ?
+            `SELECT edi_estado, edi_limite_participantes
+            FROM edicao
+            WHERE edi_id = ?
             FOR UPDATE`,
             [id],
         );
@@ -239,13 +249,21 @@ app.put('/api/passeios/:id/inscricao', exigirSessao, async (req, res) => {
             });
         }
 
-        if (passeio.pas_estado !== 'agendado') {
+        if (passeio.edi_estado !== 'agendado') {
             return res.status(409).json({
                 mensagem: 'As inscrições estão encerradas.',
             });
         }
 
-        if (passeio.pas_uti_id === utilizadorId) {
+        const [[papelAtual]] = await ligacao.execute(
+            `SELECT t.tpa_nome
+             FROM participacao p
+             JOIN tipo_participacao t ON t.tpa_id = p.par_tpa_id
+             WHERE p.par_edi_id = ? AND p.par_uti_id = ?`,
+            [id, utilizadorId],
+        );
+
+        if (papelAtual?.tpa_nome === 'Organizador') {
             return res.status(403).json({
                 mensagem: 'A inscrição do organizador é automática.',
             });
@@ -253,9 +271,9 @@ app.put('/api/passeios/:id/inscricao', exigirSessao, async (req, res) => {
 
         const [[contagem]] = await ligacao.execute(
             `SELECT COUNT(*) AS total,
-                    COALESCE(SUM(ins_uti_id = ?), 0) AS jaInscrito
-             FROM inscricao
-             WHERE ins_pas_id = ? AND ins_estado = 'confirmada'`,
+                    COALESCE(SUM(par_uti_id = ?), 0) AS jaInscrito
+             FROM participacao
+             WHERE par_edi_id = ? AND par_estado = 'confirmada'`,
              [utilizadorId, id],
         );
 
@@ -264,16 +282,16 @@ app.put('/api/passeios/:id/inscricao', exigirSessao, async (req, res) => {
 
         if (cancelar) {
             await ligacao.execute(
-                `UPDATE inscricao
-                 SET ins_estado = 'cancelada'
-                 WHERE ins_pas_id = ? AND ins_uti_id = ?
-                   AND ins_estado = 'confirmada'`,
+                `UPDATE participacao
+                 SET par_estado = 'cancelada'
+                 WHERE par_edi_id = ? AND par_uti_id = ?
+                   AND par_estado = 'confirmada'`,
                 [id, utilizadorId],
             );
 
             if (jaInscrito) participantes--;
         } else {
-            if(!jaInscrito && participantes >= passeio.pas_limite_participantes) {
+            if(!jaInscrito && participantes >= passeio.edi_limite_participantes) {
                 return res.status(409).json({
                     mensagem: 'O passeio está lotado.',
                 });
@@ -293,12 +311,14 @@ app.put('/api/passeios/:id/inscricao', exigirSessao, async (req, res) => {
             }
             
             await ligacao.execute(
-                `INSERT INTO inscricao
-                    (ins_uti_id, ins_pas_id, ins_vei_id, ins_estado)
-                 VALUES (?, ?, ?, 'confirmada')
+                `INSERT INTO participacao
+                    (par_uti_id, par_edi_id, par_vei_id, par_estado, par_tpa_id)
+                 VALUES (?, ?, ?, 'confirmada', (
+                    SELECT tpa_id FROM tipo_participacao WHERE tpa_nome = 'Participante'
+                 ))
                  ON DUPLICATE KEY UPDATE
-                    ins_vei_id = ?, ins_estado = 'confirmada'`,
-                    [utilizadorId, id, veiculoId, veiculoId],
+                    par_vei_id = ?, par_estado = 'confirmada'`,
+                [utilizadorId, id, veiculoId, veiculoId],
             );
             
             if(!jaInscrito) participantes++;
@@ -345,11 +365,16 @@ app.post('/api/passeios/:id/convite', exigirSessao, async (req, res) => {
         const codigo = randomBytes(16).toString('hex');
 
         const [resultado] = await db.execute(
-            `UPDATE passeio
-             SET pas_convite_hash = ?
-             WHERE pas_id = ?
-               AND pas_uti_id = ?
-               AND pas_estado = 'agendado'`,
+            `UPDATE edicao e
+             SET e.edi_convite_hash = ?
+             WHERE e.edi_id = ? AND e.edi_estado = 'agendado'
+               AND EXISTS (
+                   SELECT 1
+                   FROM participacao p
+                   JOIN tipo_participacao t ON t.tpa_id = p.par_tpa_id
+                   WHERE p.par_edi_id = e.edi_id AND p.par_uti_id = ?
+                     AND p.par_estado = 'confirmada' AND t.tpa_nome = 'Organizador'
+               )`,
             [hashconvite(codigo), id, req.utilizadorId],
         );
 
@@ -375,10 +400,10 @@ app.post('/api/convites/abrir', exigirSessao, async (req, res) => {
 
     try {
         const[[passeio]] = await db.execute(
-            `SELECT pas_id AS id
-             FROM passeio
-             WHERE pas_convite_hash = ?
-               AND pas_estado = 'agendado'`,
+            `SELECT edi_id AS id
+             FROM edicao
+             WHERE edi_convite_hash = ?
+               AND edi_estado = 'agendado'`,
             [hashconvite(codigo)],
         );
 
@@ -395,11 +420,6 @@ app.post('/api/convites/abrir', exigirSessao, async (req, res) => {
     }
 })
 
-app.listen(PORT, '0.0.0.0',() =>{
-    console.log(`Api RideSync disponivel em http://localhost:${PORT}`);
-});
-
-
 app.post('/api/passeios', exigirSessao,async (req, res) => {
     const {
         nome,
@@ -408,35 +428,44 @@ app.post('/api/passeios', exigirSessao,async (req, res) => {
         destino,
         data, 
         limiteParticipantes,
+        percursoId,
     } = req.body ?? {};
     
-    const camposObrigatorios = [nome, partida, destino];
-
-    if(camposObrigatorios.some(
-        valor => typeof valor !== 'string' || !valor.trim()
-    )) {
-        return res.status(400).json({
-            mensagem: 'Preenche o nome, a partida e o destino.',
-        });
+    const repetir = percursoId !== undefined;
+    if (repetir && (!Number.isSafeInteger(percursoId) || percursoId < 1)) {
+        return res.status(400).json({mensagem: 'Percurso inválido.'});
     }
 
-    if (
-        nome.trim().length > 60 ||
-        partida.trim().length > 80 ||
-        destino.trim().length > 80
-    ) {
-        return res.status(400).json({
-            mensagem:
-                'O nome pode ter até 60 carateres e os locais até 80.',
-        });
-    }
+    if (!repetir) {
+        const camposObrigatorios = [nome, partida, destino];
 
-    if(typeof descricao !== 'string' || descricao.length > 500) {
-        return res.status(400).json({
-            mensagem: 'A descrição deve ter até 500 carateres.',
-        });
-    }
+        if(camposObrigatorios.some(
+            valor => typeof valor !== 'string' || !valor.trim()
+        )) {
+            return res.status(400).json({
+                mensagem: 'Preenche o nome, a partida e o destino.',
+            });
+        }
+
+        if (
+            nome.trim().length > 60 ||
+            partida.trim().length > 80 ||
+            destino.trim().length > 80
+        ) {
+            return res.status(400).json({
+                mensagem:
+                    'O nome pode ter até 60 carateres e os locais até 80.',
+            });
+        }
+
+        if(typeof descricao !== 'string' || descricao.length > 500) {
+            return res.status(400).json({
+                mensagem: 'A descrição deve ter até 500 carateres.',
+            });
+        }
     
+    }
+
     const dataHora = typeof data === 'string'
         ? new Date(data)
         : new Date(NaN);
@@ -461,7 +490,8 @@ app.post('/api/passeios', exigirSessao,async (req, res) => {
     const organizadorId = req.utilizadorId;
     
     let ligacao;
-    
+    let concluida = false;
+
     try {
         ligacao = await db.getConnection();
         await ligacao.beginTransaction();
@@ -472,73 +502,74 @@ app.post('/api/passeios', exigirSessao,async (req, res) => {
         );
 
         if (utilizadores.length === 0) {
-            await ligacao.rollback();
-
             return res.status(500).json({
                 mensagem: 'O utilizador não existe na BD.',
             });
         }
 
-        const [resultado] = await ligacao.execute(
-            `INSERT INTO passeio (
-                pas_uti_id,
-                pas_nome,
-                pas_descricao,
-                pas_partida,
-                pas_destino,
-                pas_data_hora,
-                pas_limite_participantes,
-                pas_estado
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-            [
-                organizadorId,
-                nome.trim(),
-                descricao.trim(),
-                partida.trim(),
-                destino.trim(),
-                dataHora,
-                limiteParticipantes,
-                'agendado',
-            ],
+        let percurso;
+        if (repetir) {
+            [[percurso]] = await ligacao.execute(
+                `SELECT pas_id AS id, pas_uti_id AS proprietarioId, pas_nome AS nome,
+                        COALESCE(pas_descricao, '') AS descricao,
+                        pas_partida AS partida, pas_destino AS destino
+                 FROM passeio WHERE pas_id = ? FOR UPDATE`,
+                [percursoId],
+            );
+            if (!percurso) {
+                return res.status(404).json({mensagem: 'O percurso já não existe.'});
+            }
+            if (percurso.proprietarioId !== organizadorId) {
+                return res.status(403).json({mensagem: 'Só o responsável pelo percurso pode repeti-lo.'});
+            }
+        } else {
+            const [novoPercurso] = await ligacao.execute(
+                `INSERT INTO passeio (
+                    pas_uti_id, pas_nome, pas_descricao, pas_partida, pas_destino,
+                    pas_data_hora, pas_limite_participantes
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+                [organizadorId, nome.trim(), descricao.trim(), partida.trim(),
+                    destino.trim(), dataHora, limiteParticipantes],
+            );
+            percurso = {
+                id: novoPercurso.insertId,
+                nome: nome.trim(),
+                descricao: descricao.trim(),
+                partida: partida.trim(),
+                destino: destino.trim(),
+            };
+        }
+
+        const [edicao] = await ligacao.execute(
+            `INSERT INTO edicao (edi_pas_id, edi_data_hora, edi_limite_participantes)
+             VALUES (?, ?, ?)`,
+            [percurso.id, dataHora, limiteParticipantes],
         );
-        
-        const passeioId = resultado.insertId;
 
         await ligacao.execute(
-            `INSERT INTO inscricao(
-                ins_uti_id,
-                ins_pas_id,
-                ins_vei_id,
-                ins_estado
-            ) VALUES (?, ?, NULL, ?)`,
-            [organizadorId, passeioId, 'confirmada'],
+            `INSERT INTO participacao (par_edi_id, par_uti_id, par_tpa_id)
+             VALUES (?, ?, (
+                 SELECT tpa_id FROM tipo_participacao WHERE tpa_nome = 'Organizador'
+             ))`,
+            [edicao.insertId, organizadorId],
         );
-
         await ligacao.commit();
+        concluida = true;
 
         return res.status(201).json({
-            id: passeioId,
-            nome: nome.trim(),
-            descricao: descricao.trim(),
-            partida: partida.trim(),
-            destino: destino.trim(),
+            id: edicao.insertId,
+            percursoId: percurso.id,
+            organizadorId,
+            nome: percurso.nome,
+            descricao: percurso.descricao,
+            partida: percurso.partida,
+            destino: percurso.destino,
             data: dataHora.toISOString(),
             limiteParticipantes,
             participantes: 1,
             estado: 'agendado',
         });
     } catch (erro) {
-        if (ligacao) {
-            try {
-                await ligacao.rollback();
-            } catch (erroRollback) {
-                console.error(
-                    'Erro ao reverter a transação:',
-                    erroRollback.message,
-                );
-            }
-        }
-
         console.error('Erro ao criar passeio:', erro.message);
 
         return res.status(500).json({
@@ -546,9 +577,17 @@ app.post('/api/passeios', exigirSessao,async (req, res) => {
         });
     } finally {
         if (ligacao) {
-            ligacao.release();
+            try {
+                if (!concluida) await ligacao.rollback();
+            } catch (erro) {
+                console.error('Erro ao reverter a criação da edição:', erro.message);
+            } finally {
+                ligacao.release();
+            }
         }
     }
 });
 
-
+app.listen(PORT, '0.0.0.0',() =>{
+    console.log(`Api RideSync disponivel em http://localhost:${PORT}`);
+});

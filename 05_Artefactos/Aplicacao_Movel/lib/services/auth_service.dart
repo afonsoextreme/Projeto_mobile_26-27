@@ -90,4 +90,88 @@ class AuthService {
       tokenSessao: token,
     );
   }
+
+  static Future<Map<String, dynamic>> _pedirRecuperacao(
+    String rota,
+    Map<String, dynamic> corpo,
+  ) async {
+    late final http.Response resposta;
+
+    try {
+      resposta = await http
+          .post(
+            Uri.parse('${PasseiosService.baseUrl}/api/auth/$rota'),
+            headers: {
+              'Content-Type': 'application/json; charset=UTF-8',
+            },
+            body: jsonEncode(corpo),
+          )
+          .timeout(const Duration(seconds: 20));
+    } on TimeoutException {
+      throw const AuthException(
+        'O servidor demorou a responder. Tenta Novamente.',
+      );
+    } on http.ClientException {
+      throw const AuthException(
+        'Não foi possivel concluir o pedido. Tenta Novamente.'
+      );
+    }
+
+    final Object? conteudo;
+    
+    try {
+      conteudo = jsonDecode(utf8.decode(resposta.bodyBytes));
+    } on FormatException {
+      throw const AuthException(
+        'Não foi possível concluir o pedido. Tenta novamente.',
+      );
+    }
+
+    if (conteudo is! Map<String, dynamic>) {
+      throw const AuthException('Resposta invalida do servidor.');
+    }
+
+    if (resposta.statusCode != 200) {
+      final mensagem = conteudo['mensagem'];
+      throw AuthException(
+        mensagem is String ? mensagem : ' Não foi possível concluir o pedido.',
+      );
+    }
+
+    return conteudo;
+  }
+
+  static Future<void> pedirCodigoRecuperacao(String email) async {
+    await _pedirRecuperacao('esqueci-password', {
+      'email': email.trim().toLowerCase(),
+    });
+  }
+
+  static Future<String> verificarCodigoRecuperacao({
+    required String email,
+    required String codigo,
+  }) async {
+    final conteudo = await _pedirRecuperacao('verificar-codigo', {
+      'email': email.trim().toLowerCase(),
+      'codigo': codigo,
+    });
+
+    final token = conteudo['token'];
+
+    if (token is! String || token.isEmpty) {
+      throw const AuthException('Resposta inválida do servidor');
+    }
+
+    return token;
+  }
+
+  static Future<void> redefinirPassword({
+    required String token,
+    required String password,
+  }) async {
+    await _pedirRecuperacao('redefinir-password', {
+      'token': token,
+      'password': password,
+    });
+  }
 }

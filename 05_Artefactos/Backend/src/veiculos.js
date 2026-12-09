@@ -3,29 +3,28 @@ const db = require('./db');
 const { exigirSessao } = require('./auth');
 
 const router = express.Router();
-
 router.use(exigirSessao);
+
+const tipos = new Map ([
+    ['Carro', { lugares: 5, categoria: 'Carro' }],
+    ['Mota',{ lugares: 2, categoria: 'Mota' }],
+    ['Enduro',{ lugares: 1, categoria: 'Mota' }],
+    ['Scooter',{ lugares: 2, categoria: 'Mota' }],
+    ['Todo-o-terreno',{ lugares: 5, categoria: 'Carro' }],
+]);
 
 function validarVeiculo(body){
     const { tipo, marca, modelo, matricula } = body ?? {};
 
-    if(tipo !== 'Carro' && tipo !== 'Mota') {
-        return 'Escolhe Carro ou Mota';
+    if(!tipos.has(tipo)) {
+        return 'Escolhe Carro ou Mota, Enduro ou Todo-o-terreno.';
     }
 
-    if(
-        typeof marca !== 'string' ||
-        !marca.trim() ||
-        marca.trim().length > 30
-    ) {
+    if(typeof marca !== 'string' || !marca.trim() || marca.trim().length > 30) {
         return 'A marca deve ter entre 1 e 30 carateres.';
     }
 
-    if(
-            typeof modelo !== 'string' ||
-            !modelo.trim() ||
-            modelo.trim().length > 40
-    ) {
+    if(typeof modelo !== 'string' || !modelo.trim() || modelo.trim().length > 40) {
         return 'O modelo deve ter entre 1 e 40 carateres';
     }
 
@@ -49,6 +48,19 @@ function normalizar(body){
     };
 }
 
+async function obterTipoId(tipo) {
+    const [[registo]] = await db.execute(
+        'SELECT tve_id FROM tipo_veiculo WHERE tve_nome = ?',
+        [tipo],
+    );
+
+    if (!registo) {
+        throw new Error('O tipo de veiculo não está configurado na base de dados.');
+    }
+
+    return registo.tve_id;
+}
+
 function responderErro(res, erro){
     if (erro.code === 'ER_DUP_ENTRY') {
         return res.status(409).json({
@@ -67,11 +79,12 @@ router.get('/', async (req, res) => {
         const [veiculos] = await db.execute(
             `SELECT
                 vei_id AS id,
-                vei_tipo AS tipo,
+                COALESCE(t.tve_nome, v.vei_tipo) AS tipo,
                 vei_marca AS marca,
                 vei_modelo AS modelo,
                 vei_matricula AS matricula
-             FROM veiculo
+             FROM veiculo v
+             LEFT JOIN tipo_veiculo t ON t.tve_id = v.vei_tve_id
              WHERE vei_uti_id = ?
              ORDER BY vei_id DESC`,
             [req.utilizadorId],
@@ -87,25 +100,29 @@ router.post ('/', async (req, res) => {
     const erroValidacao = validarVeiculo(req.body);
 
     if (erroValidacao) {
-        return res.status(400).json({
-            mensagem: erroValidacao,
-        });
+        return res.status(400).json({mensagem: erroValidacao});
     }
 
     const veiculo = normalizar(req.body);
+    const { lugares, categoria} = tipos.get(veiculo.tipo);
     
     try {
+        const tipoId = await obterTipoId(veiculo.tipo);
         const [resultado] = await db.execute(
             `INSERT INTO veiculo (
                 vei_uti_id,
                 vei_tipo,
+                vei_tve_id,
+                vei_lugares,
                 vei_marca,
                 vei_modelo,
                 vei_matricula
-            )  VALUES(?, ?, ?, ?, ?)`,
+            )  VALUES(?, ?, ?, ?, ?, ?, ?)`,
             [
                 req.utilizadorId,
-                veiculo.tipo,
+                categoria,
+                tipoId,
+                lugares,
                 veiculo.marca,
                 veiculo.modelo,
                 veiculo.matricula,
@@ -125,32 +142,33 @@ router.put('/:id', async (req, res) => {
     const id = Number(req.params.id);
 
     if (!Number.isSafeInteger(id) || id < 1) {
-        return res.status(400).json({
-            mensagem: 'Veículo inválido',
-        });
+        return res.status(400).json({ mensagem: 'Veículo inválido.' });
     }
-
+    
     const erroValidacao = validarVeiculo(req.body);
 
     if (erroValidacao) {
-        return res.status(400).json({
-            mensagem: erroValidacao,
-        });
+        return res.status(400).json({ mensagem: erroValidacao });
     }
 
     const veiculo = normalizar(req.body);
+    const { lugares, categoria } = tipos.get(veiculo.tipo);
 
     try {
+        const tipoId = await obterTipoId(veiculo.tipo);
         const [resultado] = await db.execute(
             `UPDATE veiculo
-                SET vei_tipo = ?,
-                    vei_marca = ?,
-                    vei_modelo = ?,
-                    vei_matricula = ?
-                WHERE vei_id = ?
-                AND vei_uti_id = ?`,
+             SET vei_lugares = COALESCE(vei_lugares, ?),
+                 vei_tve_id = ?,
+                 vei_tipo = ?,
+                 vei_marca = ?,
+                 vei_modelo = ?,
+                 vei_matricula = ?
+             WHERE vei_id = ? AND vei_uti_id = ?`,
             [
-                veiculo.tipo,
+                lugares,
+                tipoId,
+                categoria,
                 veiculo.marca,
                 veiculo.modelo,
                 veiculo.matricula,
@@ -161,15 +179,13 @@ router.put('/:id', async (req, res) => {
 
         if( resultado.affectedRows === 0) {
             const[existentes] = await db.execute(
-                `SELECT vei_id
-                    FROM veiculo
-                    WHERE vei_id = ? AND vei_uti_id = ?`,
+                'SELECT vei_id FROM veiculo WHERE vei_id = ? AND vei_uti_id = ?',
                 [id, req.utilizadorId],
             );
 
             if (existentes.length === 0) {
                 return res.status(404).json({
-                    mensagem: 'O veículo não existe na tua garagem'
+                    mensagem: 'O veículo não existe na tua garagem.',
                 });
             }
         }
@@ -184,15 +200,12 @@ router.delete('/:id', async (req, res) => {
     const id = Number(req.params.id);
 
     if (!Number.isSafeInteger(id) || id < 1) {
-        return res.status(400).json ({
-            mensagem: 'Veículo inválido.',
-        });
+        return res.status(400).json ({ mensagem: 'Veículo inválido.' });
     }
 
     try {
         const [resultado] = await db.execute(
-            `DELETE FROM veiculo
-                WHERE vei_id = ? AND vei_uti_id = ?`,
+            `DELETE FROM veiculo WHERE vei_id = ? AND vei_uti_id = ?`,
             [id, req.utilizadorId],
         );
 

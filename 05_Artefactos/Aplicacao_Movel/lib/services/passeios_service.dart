@@ -5,7 +5,7 @@ import 'package:ridesync/services/sessao_store.dart';
 import 'package:ridesync/models/veiculo.dart';
 
 class PasseiosService {
-  static const String baseUrl = 'http://192.168.68.102:3000';
+  static const String baseUrl = 'http://localhost:3000';
 
   static Future<List<Passeio>> listarPasseios() async {
     final token = SessaoStore.token;

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:ridesync/services/auth_service.dart';
+import 'package:ridesync/screens/recuperar_password_screen.dart';
 
 class AuthScreen extends StatefulWidget{
   final bool iniciarNoRegisto;
@@ -120,6 +121,51 @@ class _AuthScreenState extends State<AuthScreen> {
     }
   }
 
+  Future<void> abrirRecuperacao() async {
+    final email = await Navigator.of(context).push<String>(
+      PageRouteBuilder<String>(
+        transitionDuration: const Duration(milliseconds: 450),
+        reverseTransitionDuration: const Duration(milliseconds: 300),
+        pageBuilder: (context, animation, secondaryAnimation) {
+          return RecuperarPasswordScreen(
+            emailInicial: _emailController.text.trim(),
+          );
+        },
+        transitionsBuilder: (context, animation, secondaryAnimation, child) {
+          final curva = animation.drive(
+            CurveTween(curve: Curves.easeOutCubic),
+          );
+
+          return FadeTransition(
+            opacity: curva,
+            child: SlideTransition(
+              position: curva.drive(
+                Tween<Offset>(
+                  begin: const Offset(0, 0.08),
+                  end: Offset.zero,
+                ),
+              ),
+              child: child,
+            ),
+          );
+        },
+      )
+    );
+
+    if (!mounted || email == null) return;
+
+    setState(() {
+      _emailController.text = email;
+      _passwordController.clear();
+    });
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Palavra-passe alterada! Já Podes entrar.'),
+      ),
+    );
+  }
+
   String? validarEmail(String? valor) {
     final email = valor?.trim() ?? '';
 
@@ -181,6 +227,15 @@ class _AuthScreenState extends State<AuthScreen> {
                       textAlign: TextAlign.center,
                     ),
                     const SizedBox(height: 32),
+
+                    if(!_registo)
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: TextButton(
+                          onPressed: _aEnviar ? null : abrirRecuperacao, 
+                          child: const Text('Esqueceste-te da palavra-passe?'),
+                        ),
+                      ),
 
                     if(_registo) ...[
                       TextFormField(

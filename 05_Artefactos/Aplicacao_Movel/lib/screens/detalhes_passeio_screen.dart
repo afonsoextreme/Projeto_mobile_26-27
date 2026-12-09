@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'dart:async';
 import 'package:ridesync/models/passeio.dart';
 import 'package:ridesync/models/veiculo.dart';
 import 'package:ridesync/services/garagem_store.dart';
@@ -26,6 +27,8 @@ class DetalhesPasseioScreen extends StatefulWidget {
     bool _aIniciar = false;
     bool _aGuardarInscricao = false;
     bool _aGerarConvite = false;
+    Timer? _timerParticipantes;
+    bool _aConsultarPartipantes = false;
 
     Veiculo? get _veiculoSelecionado => passeio.veiculoSelecionado;
     int get participantes => passeio.participantes;
@@ -34,6 +37,19 @@ class DetalhesPasseioScreen extends StatefulWidget {
     void initState(){
       super.initState();
       passeio = widget.passeio;
+
+      if (passeio.id != null && (passeio.agendado || passeio.emCurso)) {
+        _timerParticipantes = Timer.periodic(
+          const Duration(seconds: 5),
+          (_) => _atualizarParticipantes(), 
+          );
+      }
+    }
+
+    @override
+    void dispose() {
+      _timerParticipantes?.cancel();
+      super.dispose();
     }
 
     void atualizarPasseio(Passeio atualizado) {
@@ -81,6 +97,47 @@ class DetalhesPasseioScreen extends StatefulWidget {
       }
 
       await _guardarInscricao(null, 'Participação Cancelada.');
+    }
+
+    Future<void> _atualizarParticipantes() async {
+      final id = passeio.id;
+      final estadoAntesDoPedido = passeio.estado;
+
+      if (!mounted ||
+          id == null ||
+          _aConsultarPartipantes ||
+          _aIniciar ||
+          (!passeio.agendado && !passeio.emCurso)) {
+        return;
+      }
+
+      _aConsultarPartipantes = true;
+      try {
+        final lista = await PasseiosService.listarPasseios();
+        
+        if (!mounted || _aIniciar || passeio.estado != estadoAntesDoPedido) {
+          return;
+        } 
+
+        for (final remoto in lista) {
+          if (remoto.id != id) continue;
+
+          if (remoto.estado != passeio.estado || 
+              remoto.participantes != passeio.participantes) {
+            atualizarPasseio(
+              passeio.copywith(
+                estado: remoto.estado,
+                participantesBase: remoto.participantes,
+              ),
+            );
+          }
+          break;
+        } 
+      } catch (erro) {
+        debugPrint('Erro ao atualizar o passeio: $erro');
+      } finally {
+        _aConsultarPartipantes = false;
+      }
     }
 
     Future<void> _guardarInscricao(Veiculo? veiculo, String mensagem) async{

@@ -111,53 +111,31 @@ class _CriarPasseioScreenState extends State<CriarVeiculoScreen>{
               const SizedBox(height: 8),
               Wrap(
                 spacing: 12,
+                runSpacing: 8,
                 children: [
-                  ChoiceChip(
-                    avatar: Icon(
-                      Icons.directions_car,
-                      color: _tipo == 'Carro'
-                          ? AppTheme.branco
-                          : AppTheme.asfalto,
-                    ),
-                    label: const Text('Carro'),
-                    labelStyle: TextStyle(
-                      color: _tipo == 'Carro'
-                          ? AppTheme.branco
-                          : AppTheme.asfalto,
-                    ),
-                    selectedColor: AppTheme.asfalto,
-                    backgroundColor: AppTheme.branco,
-                    checkmarkColor: AppTheme.branco,
-                    selected: _tipo == 'Carro',
-                    onSelected: (_){
-                      setState(() {
-                        _tipo = 'Carro';
-                      });
-                    },
-                  ),
-                  ChoiceChip(
-                    avatar: Icon(
-                      Icons.two_wheeler,
-                      color: _tipo == 'Mota'
-                          ? AppTheme.branco
-                          : AppTheme.asfalto,
-                    ),
-                    label: const Text('Mota'), 
-                    labelStyle: TextStyle(
-                      color: _tipo == 'Mota'
-                          ? AppTheme.branco
-                          : AppTheme.asfalto,
-                    ),
-                    selectedColor: AppTheme.asfalto,
-                    backgroundColor: AppTheme.branco,
-                    checkmarkColor: AppTheme.branco,
-                    selected: _tipo == 'Mota',
-                    onSelected:(_) {
-                      setState(() {
-                        _tipo = 'Mota';
-                      });
-                    },
-                  )
+                  for (final tipo in [
+                    'Carro',
+                    'Mota',
+                    'Enduro',
+                    'Todo-o-terreno',
+                  ])
+                    ChoiceChip(
+                      avatar: Icon(
+                        tipo == 'Carro' || tipo == 'Todo-o-terreno'
+                            ? Icons.directions_car
+                            : Icons.two_wheeler,
+                        color: _tipo == tipo ? AppTheme.branco : AppTheme.asfalto,
+                      ),
+                      label: Text(tipo), 
+                      labelStyle: TextStyle(
+                        color: _tipo == tipo ? AppTheme.branco : AppTheme.asfalto,
+                      ),
+                      selectedColor: AppTheme.asfalto,
+                      backgroundColor: AppTheme.branco,
+                      checkmarkColor: AppTheme.branco,
+                      selected: _tipo == tipo,
+                      onSelected: (_) => setState(() => _tipo = tipo),
+                    )
                 ],
               ),
               const SizedBox(height: 24),
