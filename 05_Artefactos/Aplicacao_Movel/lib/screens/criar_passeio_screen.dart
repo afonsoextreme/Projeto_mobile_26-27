@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:ridesync/models/passeio.dart';
+import 'package:ridesync/services/passeios_service.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
 
 class CriarPasseioScreen extends StatefulWidget{
   final Passeio? passeio;
@@ -23,6 +26,8 @@ class _CriarPasseioScreenState extends State<CriarPasseioScreen> {
   DateTime? _data;
   TimeOfDay? _hora;
   String? _erroDataHora;
+  int? _checkpointId;
+  String? _checkpointNome;
 
   @override
   void initState(){
@@ -109,6 +114,145 @@ class _CriarPasseioScreenState extends State<CriarPasseioScreen> {
     });
   }
 
+  Future<void> selecionarCheckpoint() async {
+    final partida = _partidaController.text.trim();
+    final destino = _destinoController.text.trim();
+
+    if (partida.isEmpty || destino.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Preenche a partida e o destino, para abrir o mapa.'),
+        ),
+      );
+      return;
+    }
+
+    Future<Map<String, dynamic>>? pedido;
+
+    final selecionado = await showDialog<Map<String, dynamic>>(
+      context: context, 
+      builder: (contextoDialogo) {
+        final navegador = Navigator.of(contextoDialogo);
+
+        return AlertDialog(
+          title: const Text('Escolher checkpoint'),
+          content: SizedBox(
+            width: 640,
+            height: MediaQuery.sizeOf(contextoDialogo).height * 0.45,
+            child: FutureBuilder<Map<String, dynamic>>(
+              future: pedido ??= PasseiosService.previsualizarPercurso(
+                partida: partida,
+                destino: destino,
+              ),
+              builder: (context, snapshot) {
+                if (snapshot.hasError) {
+                  final erro = snapshot.error.toString();
+                   debugPrint('Erro ao carregar o mapa: ${snapshot.error}');
+                  return Center(
+                    child: Text(
+                      erro.startsWith('Exception: ')
+                          ? erro.substring('Exception:'.length)
+                          : 'Não foi possivel carregar o mapa. Tenta novamente.',
+                      textAlign: TextAlign.center,
+                    ),
+                  );
+                }
+
+                final dados = snapshot.data;
+                if(dados == null) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+
+                final trajeto = (dados['coordenadas'] as List <dynamic>).map((item) {
+                  final par = item as List<dynamic>;
+                  return LatLng(
+                    (par[1] as num).toDouble(), (par[0] as num).toDouble(),
+                  );
+                }).toList();
+
+                final pontos = (dados['pontosInteresse'] as List)
+                    .cast<Map<String,dynamic>>();
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      pontos.isEmpty
+                          ? 'Ainda não há pontos de interesse guardados.'
+                          : 'Toca numa bandeira para escolher o ponto.'
+                    ),
+                    const SizedBox(height: 8),
+                    Expanded(
+                      child: FlutterMap(
+                        options: MapOptions(
+                          initialCameraFit: CameraFit.bounds(
+                            bounds: LatLngBounds.fromPoints(trajeto),
+                            padding: const EdgeInsets.all(24),
+                            maxZoom: 16,
+                          ),
+                        ),
+                        children: [
+                          TileLayer(
+                            urlTemplate: 
+                                'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                            userAgentPackageName: 'pt.ridesync.prototype',
+                          ),
+                          PolylineLayer(
+                            polylines: [
+                              Polyline(
+                                points: trajeto,
+                                color: Colors.deepOrange,
+                                strokeWidth: 5,
+                              ),
+                            ],
+                          ),
+                          MarkerLayer(
+                            markers: [
+                              for (final ponto in pontos)
+                              Marker(
+                                point: LatLng(
+                                  (ponto['latitude'] as num).toDouble(), 
+                                  (ponto['longitude'] as num).toDouble(),
+                                ),
+                                width: 48,
+                                height: 48,
+                                child: IconButton(
+                                  tooltip: ponto['nome'] as String,
+                                  icon: const Icon(Icons.flag),
+                                  onPressed: () => navegador.pop(ponto), 
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                );
+              }  
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => navegador.pop(), 
+              child: const Text('Cancelar')
+            ),
+            TextButton(
+              onPressed: () => navegador.pop(<String, dynamic>{}), 
+              child: const Text('Sem checkpoint')
+            ),
+          ],
+        );
+      }
+    );
+
+    if (!mounted || selecionado == null) return;
+
+    setState(() {
+      _checkpointId = selecionado['id'] as int?;
+      _checkpointNome = selecionado['nome'] as String?;
+    });
+  }
+
   void guardarPasseio(){
     final camposValidos = _formKey.currentState!.validate();
 
@@ -143,6 +287,8 @@ class _CriarPasseioScreenState extends State<CriarPasseioScreen> {
       descricao: _descricaoController.text.trim(), 
       partida: _partidaController.text.trim(), 
       destino: _destinoController.text.trim(), 
+      checkpointId: anterior?.checkpointId ?? _checkpointId,
+      checkpointNome: anterior?.checkpointNome ?? _checkpointNome,
       dataHora: dataHora,
       id:  anterior?.id,
       limiteParticipantes: int.parse(
@@ -247,6 +393,14 @@ class _CriarPasseioScreenState extends State<CriarPasseioScreen> {
                 textInputAction: TextInputAction.done,
                 validator: validarObrigatorio,
               ),
+              if (widget.passeio == null) ...[
+                const SizedBox(height: 16),
+                OutlinedButton.icon(
+                  onPressed: selecionarCheckpoint, 
+                  icon: const Icon(Icons.flag_outlined),
+                  label: Text(_checkpointNome ?? 'Adicionar checkpoint (opcional)'),
+                ),
+              ],
               TextFormField(
                 controller:  _limiteParticipantesController,
                 decoration: decoracao(

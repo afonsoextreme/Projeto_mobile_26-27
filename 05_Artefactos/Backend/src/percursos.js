@@ -90,6 +90,99 @@ function localizarLocal(texto) {
     return pedido;
 }
 
+async function calcularTrajeto(textoPartida, textoDestino) {
+    const chave = JSON.stringify([textoPartida, textoDestino]);
+    const existente = percursosCache.get(chave);
+
+    if (existente && existente.expira > Date.now()) {
+        return existente.dados;
+    }
+
+    const partida = await localizarLocal(textoPartida);
+    const destino = await localizarLocal(textoDestino);
+
+    const coordenadas =
+        `${partida.longitude},${partida.latitude};` +
+        `${destino.longitude},${destino.latitude}`;
+    
+    const url = new URL(`/route/v1/driving/${coordenadas}`, routingUrl);
+    url.searchParams.set('overview', 'full');
+    url.searchParams.set('geometries', 'geojson');
+    url.searchParams.set('steps', 'false');
+
+    const resultado = await obterJson(url);
+    const rota = resultado.routes?.[0];
+
+    if (
+        resultado.code !== 'Ok' ||
+        !Array.isArray(rota?.geometry?.coordinates) ||
+        rota.geometry.coordinates.length < 2
+    ) {
+        const erro = new Error(
+            'Não foi possivel encontrar um percurso de carro entre esses locais.',
+        );
+        erro.status = 422;
+        throw erro;
+    }
+
+    const dados = {
+        partida,
+        destino,
+        distanciaMetros: rota.distance,
+        duracaoSegundos: rota.duration,
+        coordenadas: rota.geometry.coordinates,
+    };
+
+    percursosCache.set(chave, {
+        dados,
+        expira: Date.now() + 60 * 60 * 1000,
+    });
+
+    return dados;
+}
+
+router.post('/previsualizar-percurso', exigirSessao, async (req, res) => {
+    const { partida, destino } = req.body ?? {};
+
+    if (![partida, destino].every(local =>
+        typeof local === 'string' &&
+        local.trim().length > 0 &&
+        local.trim().length <= 80
+    )) {
+        return res.status(400).json({
+            mensagem: 'Preenche a partida e o destino com até 80 carateres cada.',
+        });
+    }
+
+    try {
+        const trajeto = await calcularTrajeto(partida.trim(), destino.trim());
+        const [registos] = await db.execute(
+            `SELECT pin_id AS id, pin_nome AS nome,
+                    pin_latitude AS latitude, pin_longitude AS longitude
+             FROM ponto_interesse
+             ORDER BY pin_nome, pin_id`,
+        );
+
+        const pontosInteresse = registos.map(ponto => ({
+            ...ponto,
+            latitude: Number(ponto.latitude),
+            longitude: Number(ponto.longitude),
+        }));
+
+        return res.json({
+            coordenadas: trajeto.coordenadas,
+            pontosInteresse,
+        });
+    } catch (erro) {
+        console.error('Erro ao pré-visualizar percurso:', erro);
+        return res.status(erro.status === 422 ? 422 : 502).json({
+            mensagem: erro.status === 422
+                ? erro.message
+                : 'Não foi possivel carregar o mapa do percurso'
+        });
+    }
+});
+
 router.get('/:id/percurso', exigirSessao, async (req, res) => {
     const id = Number(req.params.id);
 
@@ -101,9 +194,20 @@ router.get('/:id/percurso', exigirSessao, async (req, res) => {
         const [passeios] = await db.execute(
             `SELECT
                 p.pas_partida AS partida,
-                p.pas_destino AS destino
+                p.pas_destino AS destino,
+                pin.pin_nome AS checkpointNome,
+                pin.pin_latitude AS checkpointLatitude,
+                pin.pin_longitude AS checkpointLongitude
              FROM edicao e
              JOIN passeio p ON p.pas_id = e.edi_pas_id
+             LEFT JOIN passeio_ponto_interesse ppi ON ppi.ppi_id = (
+                 SELECT ligacao.ppi_id
+                 FROM passeio_ponto_interesse ligacao
+                 WHERE ligacao.ppi_pas_id = p.pas_id
+                 ORDER BY ligacao.ppi_ordem
+                 LIMIT 1
+             )
+             LEFT JOIN ponto_interesse pin ON pin.pin_id = ppi.ppi_pin_id
              WHERE e.edi_id = ?`,
             [id],
         );
@@ -115,52 +219,16 @@ router.get('/:id/percurso', exigirSessao, async (req, res) => {
         }
 
         const passeio = passeios[0];
-        const chave = JSON.stringify([passeio.partida, passeio.destino]);
-        const existente = percursosCache.get(chave);
+        const checkpoint = passeio.checkpointNome == null
+            ? null
+            : {
+                nome: passeio.checkpointNome,
+                latitude: Number(passeio.checkpointLatitude),
+                longitude: Number(passeio.checkpointLongitude),
+            };
 
-        if (existente && existente.expira > Date.now()) {
-            return res.json(existente.dados);
-        }
-
-        const partida = await localizarLocal(passeio.partida);
-        const destino = await localizarLocal(passeio.destino);
-
-        const coordenadas =
-            `${partida.longitude},${partida.latitude};` +
-            `${destino.longitude},${destino.latitude}`;
-
-        const url = new URL(`/route/v1/driving/${coordenadas}`, routingUrl);
-        url.searchParams.set('overview', 'full');
-        url.searchParams.set('geometries', 'geojson');
-        url.searchParams.set('steps', 'false');
-
-        const resultado = await obterJson(url);
-        const rota = resultado.routes?.[0];
-
-        if (
-            resultado.code !== 'Ok' ||
-            !Array.isArray(rota?.geometry?.coordinates) ||
-            rota.geometry.coordinates.length < 2
-        ) {
-            return res.status(422).json({
-                mensagem: 'Não foi possível encontrar um percurso de carro entre esses locais.',
-            });
-        }
-
-        const dados = {
-            partida,
-            destino,
-            distanciaMetros: rota.distance,
-            duracaoSegundos: rota.duration,
-            coordenadas: rota.geometry.coordinates,
-        };
-
-        percursosCache.set(chave, {
-            dados,
-            expira: Date.now() + 60 * 60 * 1000,
-        });
-
-        return res.json(dados);
+        const dados = await calcularTrajeto(passeio.partida, passeio.destino);
+        return res.json({ ...dados, checkpoint});
     } catch (erro) {
         console.error('Erro ao calcular percurso:', erro);
 

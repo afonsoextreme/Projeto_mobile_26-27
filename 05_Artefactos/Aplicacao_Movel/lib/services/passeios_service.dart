@@ -1,11 +1,51 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:ridesync/models/passeio.dart';
 import 'package:ridesync/services/sessao_store.dart';
 import 'package:ridesync/models/veiculo.dart';
 
+
 class PasseiosService {
   static const String baseUrl = 'http://localhost:3000';
+
+  static Future<Map<String, dynamic>> previsualizarPercurso({
+    required String partida,
+    required String destino,
+  }) async {
+    final token = SessaoStore.token;
+
+    if (token == null || token.isEmpty) {
+      throw Exception('Inicia sessão para escolher um checkpoint.');
+    } 
+    
+    final resposta = await http
+        .post(
+          Uri.parse('$baseUrl/api/passeios/previsualizar-percurso'),
+          headers: {
+            'Authorization': 'Bearer $token',
+            'Content-Type': 'application/json; charset=UTF-8'
+          },
+          body: jsonEncode({'partida': partida, 'destino': destino}),
+        )
+        .timeout(const Duration(seconds: 45));
+    debugPrint('Pré-visualização do percurso: HTTP ${resposta.statusCode}');
+    
+    if (resposta.statusCode == 401) {
+      throw Exception('A sessão expirou. Entra novamente.');
+    }
+
+    final dados = jsonDecode(utf8.decode(resposta.bodyBytes));
+
+    if (resposta.statusCode != 200 || dados is! Map<String, dynamic>) {
+      final mensagem = dados is Map<String, dynamic> ? dados['mensagem'] :null;
+      throw Exception(
+        mensagem is String ? mensagem : 'Não foi possivel carregar o mapa.'
+      );
+    }
+
+    return dados;
+  }
 
   static Future<List<Passeio>> listarPasseios() async {
     final token = SessaoStore.token;
@@ -39,7 +79,8 @@ class PasseiosService {
         nome: json['nome'] as String, 
         descricao: json['descricao'] as String, 
         partida: json ['partida'] as String, 
-        destino: json['destino'] as String, 
+        destino: json['destino'] as String,
+        checkpointNome: json['checkpointNome'] as String?, 
         dataHora: DateTime.parse(json['data'] as String).toLocal(), 
         limiteParticipantes: json['limiteParticipantes'] as int,
         participantesBase: (json['participantes'] as num).toInt(),
@@ -69,6 +110,78 @@ class PasseiosService {
     return passeios;
   }
 
+  static Future<List<Map<String, dynamic>>> listarParticipantes(
+    int passeioId
+  ) async {
+    final token = SessaoStore.token;
+
+    if (token == null || token.isEmpty) {
+      throw Exception('Inicia sessão para consultar os participantes.');
+    }
+
+    final resposta = await http.get(
+      Uri.parse('$baseUrl/api/passeios/$passeioId/participantes'),
+      headers: {'Authorization': 'Bearer $token'},
+    ).timeout(const Duration(seconds: 15));
+
+    if (resposta.statusCode == 403) {
+      throw Exception('Só o organizador pode consultar a lista');
+    }
+
+    if (resposta.statusCode != 200) {
+      throw Exception('Não foi possivel carregar os participantes');
+    }
+
+    final dados = jsonDecode(utf8.decode(resposta.bodyBytes)) as List<dynamic>;
+    return dados.cast<Map<String, dynamic>>();
+  }
+
+  static Future<void> guardarEstadoRapido(int passeioId, String estado) async {
+    final token = SessaoStore.token;
+
+    if (token == null || token.isEmpty) {
+      throw Exception('Inicia sessão para alterar o teu estado');
+    }
+
+    final resposta = await http.put(
+      Uri.parse('$baseUrl/api/passeios/$passeioId/estado-rapido'),
+      headers: {
+        'Authorization': 'Bearer $token',
+        'Content-Type': 'application/json; charset=UTF-8',
+      },
+      body: jsonEncode({'estado': estado}),
+    ).timeout(const Duration(seconds: 15));
+    
+
+    if (resposta.statusCode == 403) {
+      throw Exception('Tens de estar inscrito num passeio em curso');
+    }
+
+    if (resposta.statusCode != 200) {
+      throw Exception('Não foi possível guardar o estado.');
+    }
+  }
+
+  static Future<List<Map<String, dynamic>>> listarEstadosRapidos(int id) async {
+    final token = SessaoStore.token;
+
+    if (token == null || token.isEmpty) {
+      throw Exception('Inicia sessão para consultar os estados do grupo.');
+    } 
+
+    final resposta = await http.get(
+      Uri.parse('$baseUrl/api/passeios/$id/estados-rapidos'),
+      headers: {'Authorization': 'Bearer $token'},
+    ).timeout(const Duration(seconds: 8));
+
+    if (resposta.statusCode != 200) {
+      throw Exception('Não foi possível consultar os estados do grupo.');
+    }
+
+    final dados = jsonDecode(utf8.decode(resposta.bodyBytes)) as List;
+    return dados.cast<Map<String, dynamic>>();
+  }
+
   static Future<Passeio> criarPasseio(Passeio passeio) async {
       final token = SessaoStore.token;
 
@@ -90,6 +203,7 @@ class PasseiosService {
               'destino': passeio.destino,
               'data': passeio.dataHora.toUtc().toIso8601String(),
               'limiteParticipantes': passeio.limiteParticipantes,
+              if (passeio.checkpointId != null) 'checkpointId' : passeio.checkpointId,
             }),
           )
           .timeout(const Duration(seconds: 10));
@@ -305,4 +419,29 @@ class PasseiosService {
 
         return dados;
       }
+    
+    static Future<List<Map<String, dynamic>>> listarPontosInteresse() async {
+      final token = SessaoStore.token;
+
+      if (token == null || token.isEmpty) {
+        throw Exception('Inicia sessão para escolher um checkpoint.');
+      }
+
+      final resposta = await http.get(
+        Uri.parse('$baseUrl/api/pontos-interesse'),
+        headers: {'Authorization': 'Bearer $token'},
+      ).timeout(const Duration(seconds: 10));
+
+      if (resposta.statusCode == 401) {
+        throw Exception('A sessao expirou. Entra novamente.');
+      }
+
+      if (resposta.statusCode != 200) {
+        throw Exception('Não foi possível carregar os pontos de interesse.');
+      }
+
+      final dados = jsonDecode(utf8.decode(resposta.bodyBytes)) as List<dynamic>;
+      return dados.cast<Map<String, dynamic>>();
+    }
+
 }

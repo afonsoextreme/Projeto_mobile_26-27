@@ -410,6 +410,64 @@ class DetalhesPasseioScreen extends StatefulWidget {
     atualizarPasseio(passeio.copywith(veiculoSelecionado: escolhido),);
   }
 
+  void mostrarParticipantes() {
+    final id = passeio.id;
+    if (id == null || !verificarSessao(context)) return;
+
+    Future<List<Map<String, dynamic>>>? pedido;
+    showDialog(
+      context: context, 
+      builder: (_) {
+        return AlertDialog(
+          title: const Text('Participantes confirmados'),
+          content: SizedBox(
+            width: 360,
+            height: 280,
+            child: FutureBuilder<List<Map<String, dynamic>>>(
+              future: pedido ??= PasseiosService.listarParticipantes(id), 
+              builder: (context, snapshot) {
+                if (snapshot.hasError){
+                  return const Center(
+                    child: Text('Não foi possivel carregar a lista'),
+                  );
+                }
+
+                final lista = snapshot.data;
+                if (lista == null) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+
+                if (lista.isEmpty) {
+                  return const Center(
+                    child: Text('Ainda não há participantes confirmados'),
+                  );
+                }
+
+                return ListView.builder(
+                  itemCount: lista.length,
+                  itemBuilder: (_, indice) {
+                    final participante = lista[indice];
+                    final papel = participante['papel'] as String;
+                    final estado = switch (participante['estadoRapido']) {
+                      'em_andamento' => 'Em andamento',
+                      'vou_parar' => 'Vou parar',
+                      'parado' => 'Estou parado',
+                      _ => null,
+                    };
+                    return ListTile(
+                      title: Text(participante['nome'] as String),
+                      subtitle: Text(estado == null ? papel : '$papel · $estado'),
+                    );
+                  },
+                );
+              },
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final descricao = passeio.descricao.trim();
@@ -464,6 +522,12 @@ class DetalhesPasseioScreen extends StatefulWidget {
               titulo: 'Destino',
               valor: passeio.destino,
             ),
+            if (passeio.checkpointNome != null)
+              informacao(
+                icon: Icons.flag_outlined, 
+                titulo: 'Checkpoint', 
+                valor: passeio.checkpointNome!,
+              ),
             informacao(
               icon: Icons.calendar_month,
               titulo: 'Data e hora',
@@ -476,6 +540,12 @@ class DetalhesPasseioScreen extends StatefulWidget {
                   '$participantes / '
                   '${passeio.limiteParticipantes} participantes',
             ),
+            if (passeio.souOrganizador && passeio.id != null)
+              TextButton.icon(
+                onPressed: mostrarParticipantes,
+                icon: const Icon(Icons.groups_outlined), 
+                label: const Text('Ver participantes'),
+              ),
             if(_veiculoSelecionado != null)
               informacao(
                 icon: _veiculoSelecionado!.tipo == 'Carro'

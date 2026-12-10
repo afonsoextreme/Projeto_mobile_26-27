@@ -44,6 +44,14 @@ app.get('/api/passeios', (req, res, next) => {
                     COALESCE(p.pas_descricao, '') AS descricao,
                     p.pas_partida AS partida,
                     p.pas_destino AS destino,
+                    (
+                        SELECT pin.pin_nome
+                        FROM passeio_ponto_interesse ppi
+                        JOIN ponto_interesse pin ON pin.pin_id = ppi.ppi_pin_id
+                        WHERE ppi.ppi_pas_id = p.pas_id
+                        ORDER BY ppi.ppi_ordem
+                        LIMIT 1
+                    ) AS checkpointNome,
                     e.edi_data_hora AS data,
                     e.edi_limite_participantes AS limiteParticipantes,
                     e.edi_estado AS estado,
@@ -354,6 +362,150 @@ function hashconvite(codigo) {
     return createHash('sha256').update(codigo).digest('hex');
 }
 
+app.get('/api/pontos-interesse', exigirSessao, async (req, res) => {
+    try {
+        const [pontos] = await db.execute(
+            `SELECT pin_id AS id, pin_nome AS nome, pin_localidade AS localidade
+               FROM ponto_interesse
+              ORDER BY pin_nome, pin_id`,
+        );
+
+        return res.json(pontos);
+    } catch (erro) {
+        console.error('Erro ao listar pontos de interesse:', erro.message);
+        return res.status(500).json({
+            mensagem: 'Não foi possível carregar os pontos de interesse.',
+        });
+    }
+});
+
+app.put('/api/passeios/:id/estado-rapido', exigirSessao, async (req, res) => {
+    const id = Number(req.params.id);
+    const estado = req.body?.estado;
+    const estados = ['em_andamento', 'vou_parar', 'parado'];
+
+    if (!Number.isSafeInteger(id) || id < 1 || !estados.includes(estado)) {
+        return res.status(400).json({ mensagem: 'Passeio ou estado inválido.'})
+    }
+
+    const inscricaoAtiva = `
+        FROM participacao p
+        JOIN edicao e ON e.edi_id = p.par_edi_id
+        WHERE e.edi_id = ? AND p.par_uti_id = ?
+          AND e.edi_estado = 'emCurso' AND p.par_estado = 'confirmada'
+    `;
+
+    try {
+        const [resultado] = await db.execute(
+            `INSERT INTO estado_rapido_participante (par_id, estado)
+             SELECT p.par_id, ? ${inscricaoAtiva}
+             ON DUPLICATE KEY UPDATE estado = ?, atualizado_em = CURRENT_TIMESTAMP`,
+            [estado, id, req.utilizadorId, estado],
+        );
+
+        if (resultado.affectedRows === 0) {
+            const [inscricoes] = await db.execute(
+                `SELECT p.par_id ${inscricaoAtiva}`,
+                [id, req.utilizadorId],
+            );
+
+            if (inscricoes.length === 0) {
+                return res.status(403).json({
+                    mensagem: 'Tens de estar inscrito num passeio em curso.',
+                });
+            }
+        }
+
+        return res.json({ estado });
+    } catch (erro) {
+        console.error('Erro ao guardar estado rápido:', erro.message);
+        return res.status(500).json({mensagem: 'Não foi possivel guardar o estado.'});
+    }
+});
+
+app.get('/api/passeios/:id/estados-rapidos', exigirSessao, async (req, res) => {
+    const id = Number(req.params.id);
+
+    if (!Number.isSafeInteger(id) || id < 1) {
+        return res.status(400).json({ mensagem: 'Edição inválida.' });
+    }
+
+    try {
+        const [estados] = await db.execute(
+            `SELECT p.par_id AS participacaoId,
+                    u.uti_nome AS nome,
+                    er.estado AS estado
+               FROM edicao e
+               JOIN participacao minha
+                 ON minha.par_edi_id = e.edi_id
+                AND minha.par_uti_id = ?
+                AND minha.par_estado = 'confirmada'
+               JOIN participacao p
+                 ON p.par_edi_id = e.edi_id
+                AND p.par_estado = 'confirmada'
+                AND p.par_id <> minha.par_id
+               JOIN utilizador u ON u.uti_id = p.par_uti_id
+               JOIN estado_rapido_participante er ON er.par_id = p.par_id
+              WHERE e.edi_id = ? AND e.edi_estado = 'emCurso'
+              ORDER BY er.atualizado_em DESC, p.par_id DESC`,
+            [req.utilizadorId, id],
+        );
+
+        return res.set('Cache-Control', 'private, no-store').json(estados);
+    } catch (erro) {
+        console.error('Erro ao consultar estados rápidos:', erro.message);
+        return res.status(500).json({
+            mensagem: 'Não foi possível consultar os estados do grupo.',
+        });
+    }
+});
+
+app.get('/api/passeios/:id/participantes',exigirSessao, async (req, res) => {
+    const id = Number(req.params.id);
+
+    if (!Number.isSafeInteger(id) || id < 1) {
+        return res.status(400).json({ mensagem: 'Passeio inválido.' });
+    }
+
+    try {
+        const [organizadores] = await db.execute(
+            `SELECT p.par_id
+             FROM participacao p
+             JOIN tipo_participacao t ON t.tpa_id = p.par_tpa_id
+             WHERE p.par_edi_id = ?
+               AND p.par_uti_id = ?
+               AND p.par_estado = 'confirmada'
+               AND t.tpa_nome = 'Organizador'`,
+            [id, req.utilizadorId],
+        );
+
+        if (organizadores.length === 0) {
+            return res.status(403).json({
+                mensagem: 'Só o organizador pode consultar a lista de participantes.',
+            });
+        }
+
+        const [participantes] = await db.execute(
+            `SELECT u.uti_nome AS nome, t.tpa_nome AS papel, s.estado AS estadoRapido
+             FROM participacao p
+             JOIN utilizador u ON u.uti_id = p.par_uti_id
+             JOIN tipo_participacao t ON t.tpa_id = p.par_tpa_id
+             LEFT JOIN estado_rapido_participante s ON s.par_id = p.par_id
+             WHERE p.par_edi_id = ?
+               AND p.par_estado = 'confirmada'
+             ORDER BY (t.tpa_nome = 'Organizador') DESC, u.uti_nome, p.par_id`,
+            [id],
+        );
+
+        return res.set('Cache-Control', 'private, no-store').json(participantes);
+    } catch (erro) {
+        console.error('Erro ao listar participantes:', erro.message);
+        return res.status(500).json({
+            mensagem: 'Nâo foi possivel carregar os participantes.',
+        });
+    }
+});
+
 app.post('/api/passeios/:id/convite', exigirSessao, async (req, res) => {
     const id = Number(req.params.id);
 
@@ -429,9 +581,14 @@ app.post('/api/passeios', exigirSessao,async (req, res) => {
         data, 
         limiteParticipantes,
         percursoId,
+        checkpointId,
     } = req.body ?? {};
     
     const repetir = percursoId !== undefined;
+    if (checkpointId != null &&
+        (repetir || !Number.isSafeInteger(checkpointId) || checkpointId < 1)) {
+            return res.status(400).json({ mensagem: 'Checkpoint inválido'});
+        }
     if (repetir && (!Number.isSafeInteger(percursoId) || percursoId < 1)) {
         return res.status(400).json({mensagem: 'Percurso inválido.'});
     }
@@ -540,11 +697,29 @@ app.post('/api/passeios', exigirSessao,async (req, res) => {
             };
         }
 
+        if (checkpointId != null) {
+            const [associacao] = await ligacao.execute(
+                `INSERT INTO passeio_ponto_interesse (ppi_pas_id, ppi_pin_id, ppi_ordem)
+                 SELECT ?, pin_id, 1
+                   FROM ponto_interesse
+                  WHERE pin_id = ?`,
+                [percurso.id, checkpointId],
+            );
+
+            if (associacao.affectedRows === 0) {
+                return res.status(400).json({
+                    mensagem: 'O ponto de interesse já não existe.',
+                });
+            }
+        }
+
         const [edicao] = await ligacao.execute(
             `INSERT INTO edicao (edi_pas_id, edi_data_hora, edi_limite_participantes)
              VALUES (?, ?, ?)`,
             [percurso.id, dataHora, limiteParticipantes],
         );
+
+        
 
         await ligacao.execute(
             `INSERT INTO participacao (par_edi_id, par_uti_id, par_tpa_id)

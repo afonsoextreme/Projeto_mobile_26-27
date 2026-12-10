@@ -228,15 +228,6 @@ class _AuthScreenState extends State<AuthScreen> {
                     ),
                     const SizedBox(height: 32),
 
-                    if(!_registo)
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: TextButton(
-                          onPressed: _aEnviar ? null : abrirRecuperacao, 
-                          child: const Text('Esqueceste-te da palavra-passe?'),
-                        ),
-                      ),
-
                     if(_registo) ...[
                       TextFormField(
                         controller: _nomeController,
@@ -302,6 +293,14 @@ class _AuthScreenState extends State<AuthScreen> {
                       validator: validarPassword,
                     ),
 
+                    if(!_registo)
+                      Align(
+                        alignment: Alignment.center,
+                        child: TextButton(
+                          onPressed: _aEnviar ? null : abrirRecuperacao, 
+                          child: const Text('Esqueceste-te da palavra-passe?'),
+                        ),
+                      ),
                     if(_registo) ...[
                       const SizedBox(height: 16),
                       TextFormField(

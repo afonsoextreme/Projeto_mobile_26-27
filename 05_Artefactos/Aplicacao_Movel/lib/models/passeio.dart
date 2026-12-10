@@ -21,6 +21,8 @@ class Passeio {
   final bool inscrito;
   final Veiculo? veiculoSelecionado;
   final int? id;
+  final int? checkpointId;
+  final String? checkpointNome;
 
   int get participantes => participantesBase;
   
@@ -57,6 +59,8 @@ class Passeio {
     this.veiculoSelecionado,
     this.id,
     this.souOrganizador = false,
+    this.checkpointId,
+    this.checkpointNome,
   }) : estado = cancelado ? EstadoPasseio.cancelado : estado; 
 
 
@@ -84,6 +88,8 @@ class Passeio {
       veiculoSelecionado: veiculoSelecionado ?? this.veiculoSelecionado,
       souOrganizador: souOrganizador ?? this.souOrganizador,
       id: id ?? this.id,
+      checkpointId: checkpointId,
+      checkpointNome: checkpointNome,
     );
   }
 

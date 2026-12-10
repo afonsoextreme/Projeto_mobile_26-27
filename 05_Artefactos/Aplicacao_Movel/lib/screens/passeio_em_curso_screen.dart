@@ -51,8 +51,11 @@ class _PasseioEmCursoScreenState extends State<PasseioEmCursoScreen> {
   List<LatLng>_pontosRegresso = [];
   bool _aCarregarPercurso = false;
   bool _aCalcularRegresso = false;
+  bool _aGuardarEstadoRapido = false;
   String? _erroPercurso;
   String? _erroRegresso;
+  LatLng? _checkpoint;
+  String? _checkpointNome;
 
   DateTime? _inicioDesvio;
   DateTime? _ultimoPedidoRegresso;
@@ -66,6 +69,82 @@ class _PasseioEmCursoScreenState extends State<PasseioEmCursoScreen> {
   int? _duracaoMinutos;
   String? _partidaEncontrada;
   String? _destinoEncontrado;
+
+  Timer? _timerEstadosGrupo;
+  Timer? _timerAvisoEstadoGrupo;
+  bool _aConsultarEstadosGrupo = false;
+  Map<int, String>? _estadosGrupo;
+  String? _avisoEstadoGrupo;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_consultarEstadosGrupo());
+    _timerEstadosGrupo = Timer.periodic(
+      Duration(seconds: 4), (_) => unawaited(_consultarEstadosGrupo()),
+    );
+  }
+
+  Future<void> _consultarEstadosGrupo() async {
+  final id = passeio.id;
+  final token = SessaoStore.token;
+
+  if (id == null ||
+      !passeio.emCurso ||
+      !(passeio.souOrganizador || passeio.inscrito) ||
+      token == null ||
+      token.isEmpty ||
+      _aConsultarEstadosGrupo) {
+    return;
+  }
+
+  _aConsultarEstadosGrupo = true;
+
+  try {
+    final estados = await PasseiosService.listarEstadosRapidos(id);
+    if (!mounted || SessaoStore.token != token || passeio.id != id) return;
+
+    final anteriores = _estadosGrupo;
+    _estadosGrupo = {
+      for (final registo in estados)
+        registo['participacaoId'] as int: registo['estado'] as String,
+    };
+
+    // Ao abrir o ecrã, guarda os estados atuais sem mostrar avisos antigos.
+    if (anteriores == null) return;
+
+    for (final registo in estados) {
+      final estado = registo['estado'] as String;
+      if (anteriores[registo['participacaoId']] == estado) continue;
+
+      final nome = registo['nome'] as String;
+      final mensagem = switch (estado) {
+        'em_andamento' => '$nome está em andamento.',
+        'vou_parar' => '$nome vai parar.',
+        'parado' => '$nome parou.',
+        _ => null,
+      };
+      if (mensagem == null) continue;
+
+      _timerAvisoEstadoGrupo?.cancel();
+      setState(() {
+        _avisoEstadoGrupo = mensagem;
+      });
+      _timerAvisoEstadoGrupo = Timer(const Duration(seconds: 6), () {
+        if (!mounted) return;
+        setState(() {
+          _avisoEstadoGrupo = null;
+        });
+      });
+      break;
+    }
+  } catch (erro) {
+    debugPrint('Erro ao consultar estados do grupo: $erro');
+  } finally {
+    _aConsultarEstadosGrupo = false;
+  }
+}
+
 
   ({double distancia, int segmento, double fracao}) _projetarNaLinha(
     LatLng posicao,
@@ -352,7 +431,10 @@ class _PasseioEmCursoScreenState extends State<PasseioEmCursoScreen> {
 
     _mapController.fitCamera(
       CameraFit.bounds(
-        bounds: LatLngBounds.fromPoints(_pontosPercurso),
+        bounds: LatLngBounds.fromPoints([
+          ..._pontosPercurso,
+          if (_checkpoint != null) _checkpoint!,
+        ]),
         padding: const EdgeInsets.all(40),
         maxZoom: 16,
       ),
@@ -427,9 +509,17 @@ class _PasseioEmCursoScreenState extends State<PasseioEmCursoScreen> {
 
       final partida = dados['partida'] as Map<String, dynamic>;
       final destino = dados['destino'] as Map<String, dynamic>;
+      final checkpoint = dados['checkpoint'] as Map<String, dynamic>?;
 
       setState(() {
         _pontosPercurso = pontos;
+        _checkpoint = checkpoint == null
+            ? null
+            : LatLng(
+              (checkpoint['latitude'] as num).toDouble(), 
+              (checkpoint['longitude'] as num).toDouble(),
+            );
+          _checkpointNome = checkpoint?['nome'] as String?;
         _distanciaKm =
             (dados['distanciaMetros'] as num).toDouble() / 1000;
         _duracaoMinutos =
@@ -471,6 +561,8 @@ class _PasseioEmCursoScreenState extends State<PasseioEmCursoScreen> {
 
   @override
   void dispose() {
+    _timerEstadosGrupo?.cancel();
+    _timerAvisoEstadoGrupo?.cancel();
     _subscricaoLocalizacao?.cancel();
     _mapController.dispose();
     super.dispose();
@@ -748,6 +840,55 @@ class _PasseioEmCursoScreenState extends State<PasseioEmCursoScreen> {
     }
   }
 
+Future<void> escolherEstadoRapido() async {
+  final id = passeio.id;
+  if (id == null || _aGuardarEstadoRapido || !verificarSessao(context)) return;
+
+  const opcoes = {
+    'em_andamento' : 'Em andamento',
+    'vou_parar': 'Vou parar',
+    'parado': 'Estou parado',
+  };
+
+  final estado = await showModalBottomSheet(
+    context: context, 
+    builder: (contexto) => SafeArea(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final opcao in opcoes.entries)
+            ListTile(
+              title: Text(opcao.value),
+              onTap:() => Navigator.of(contexto).pop(opcao.key),
+            ),
+        ],
+      ),
+    ),
+  );
+
+  if (!mounted || estado == null || _aGuardarEstadoRapido) return;
+
+  setState(() => _aGuardarEstadoRapido = true);
+  
+  try {
+    await PasseiosService.guardarEstadoRapido(id, estado);
+    if (!mounted) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Estado atualizado: ${opcoes[estado]}.')),
+    );
+  
+  } catch (erro) {
+    if(!mounted) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(erro.toString().replaceFirst('Exception', ''))),
+    );
+  } finally {
+    if(mounted) setState(() => _aGuardarEstadoRapido = false);
+  }
+}
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -764,12 +905,25 @@ class _PasseioEmCursoScreenState extends State<PasseioEmCursoScreen> {
                     ? _carregarPercurso
                     : _mostrarPercursoCompleto, 
             icon: const Icon(Icons.alt_route),
-          )
+          ),
+          if (passeio.emCurso && (passeio.souOrganizador || passeio.inscrito))
+          IconButton(
+            tooltip: 'Alterar o meu estado',
+            icon: const Icon(Icons.flag_outlined),
+            onPressed: _aGuardarEstadoRapido ? null : escolherEstadoRapido, 
+            ),
         ],
       ),
       body: SafeArea(
         child: Column(
           children: [
+            if (_avisoEstadoGrupo != null)
+              Card(
+                child: ListTile(
+                  leading: const Icon(Icons.flag_outlined),
+                  title: Text(_avisoEstadoGrupo!),
+                ),
+              ),
             ListTile(
               leading: const Icon(Icons.route),
               title: Text(passeio.nome),
@@ -968,6 +1122,21 @@ class _PasseioEmCursoScreenState extends State<PasseioEmCursoScreen> {
                             ),
                           ),
                         ),
+
+                        if (_checkpoint != null)
+                          Marker(
+                            point: _checkpoint!,
+                            width: 40,
+                            height: 40, 
+                            child: Tooltip(
+                              message: _checkpointNome ?? 'Checkpoint',
+                              child: const Icon(
+                                Icons.flag,
+                                color: Colors.blue,
+                                size: 32,
+                              ),
+                            ),
+                          ),
                       ],
                     ),
                   ],
