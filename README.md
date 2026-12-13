@@ -10,3 +10,4 @@ Os relatórios, o manual e os diagramas estão em [03_Documentos](03_Documentos/
 | Manual do utilizador | 3.ª entrega | [PDF](03_Documentos/RideSync_Manual_do_Utilizador.pdf) |
 | Diagramas | 3.ª entrega | [Base de dados](03_Documentos/RideSync_diagrama.pdf) · [Classes](03_Documentos/RideSync_Diagrama_de_Classes.pdf) |
 | Memória e arquivo documental | Atualização ao longo do projeto | [Memória descritiva](01_Memoria_Descritiva/memoria.md) · [Ficha do projeto](00_Identfica%C3%A7%C3%A3o/info.md) |
+| Póster | 3.ª entrega | [PDF](03_Documentos/RideSync_Poster_A3.pdf) |
