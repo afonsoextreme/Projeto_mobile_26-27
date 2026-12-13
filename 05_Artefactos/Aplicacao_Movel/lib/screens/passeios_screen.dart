@@ -362,6 +362,8 @@ class _PasseioScreenState extends State<PasseiosScreen>{
 
   @override
   Widget build(BuildContext context) {
+    final passeiosOrdenados = [...passeios]
+      ..sort((a, b) => b.dataHora.compareTo(a.dataHora));
     return ListView(
       padding: const EdgeInsets.all(20),
       children: [
@@ -448,7 +450,7 @@ class _PasseioScreenState extends State<PasseiosScreen>{
             ),
           ),
         ),
-        ...passeios.map(
+        ...passeiosOrdenados.map(
           (passeio) => Padding(
             padding: const EdgeInsets.only(bottom: 12),
             child: PasseioCard(

@@ -1,16 +1,20 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
+import 'package:ridesync/models/grupo.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:ridesync/models/passeio.dart';
 import 'package:ridesync/services/verificar_sessao.dart';
 import 'package:ridesync/services/passeios_service.dart';
 import 'package:http/http.dart' as http;
 import 'package:ridesync/services/sessao_store.dart';
+import 'package:ridesync/services/grupo_controller.dart';
+import 'package:ridesync/widgets/grupo_widgets.dart';
 import 'dart:math' as math;
 
 class PasseioEmCursoScreen extends StatefulWidget{
@@ -27,7 +31,8 @@ class PasseioEmCursoScreen extends StatefulWidget{
   
 }
 
-class _PasseioEmCursoScreenState extends State<PasseioEmCursoScreen> {
+class _PasseioEmCursoScreenState extends State<PasseioEmCursoScreen> 
+    with WidgetsBindingObserver {
   bool _aTerminar = false;
 
   Passeio get passeio => widget.passeio;
@@ -75,75 +80,96 @@ class _PasseioEmCursoScreenState extends State<PasseioEmCursoScreen> {
   bool _aConsultarEstadosGrupo = false;
   Map<int, String>? _estadosGrupo;
   String? _avisoEstadoGrupo;
+  late final GrupoController _grupo;
+
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+
+    final edicaoId = passeio.id;
+    _grupo = GrupoController(edicaoId:  edicaoId ?? 0);
+    _grupo.aoNovoAlerta =_avisarNovoAlerta;
+
+    if (edicaoId != null && edicaoId > 0) {
+      _grupo.iniciar();
+    }
     unawaited(_consultarEstadosGrupo());
     _timerEstadosGrupo = Timer.periodic(
-      Duration(seconds: 4), (_) => unawaited(_consultarEstadosGrupo()),
+      const Duration(seconds: 4), 
+      (_) => unawaited(_consultarEstadosGrupo()),
     );
   }
 
-  Future<void> _consultarEstadosGrupo() async {
-  final id = passeio.id;
-  final token = SessaoStore.token;
-
-  if (id == null ||
-      !passeio.emCurso ||
-      !(passeio.souOrganizador || passeio.inscrito) ||
-      token == null ||
-      token.isEmpty ||
-      _aConsultarEstadosGrupo) {
-    return;
-  }
-
-  _aConsultarEstadosGrupo = true;
-
-  try {
-    final estados = await PasseiosService.listarEstadosRapidos(id);
-    if (!mounted || SessaoStore.token != token || passeio.id != id) return;
-
-    final anteriores = _estadosGrupo;
-    _estadosGrupo = {
-      for (final registo in estados)
-        registo['participacaoId'] as int: registo['estado'] as String,
-    };
-
-    // Ao abrir o ecrã, guarda os estados atuais sem mostrar avisos antigos.
-    if (anteriores == null) return;
-
-    for (final registo in estados) {
-      final estado = registo['estado'] as String;
-      if (anteriores[registo['participacaoId']] == estado) continue;
-
-      final nome = registo['nome'] as String;
-      final mensagem = switch (estado) {
-        'em_andamento' => '$nome está em andamento.',
-        'vou_parar' => '$nome vai parar.',
-        'parado' => '$nome parou.',
-        _ => null,
-      };
-      if (mensagem == null) continue;
-
-      _timerAvisoEstadoGrupo?.cancel();
-      setState(() {
-        _avisoEstadoGrupo = mensagem;
-      });
-      _timerAvisoEstadoGrupo = Timer(const Duration(seconds: 6), () {
-        if (!mounted) return;
-        setState(() {
-          _avisoEstadoGrupo = null;
-        });
-      });
-      break;
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _grupo.retomar();
+    } else if (state == AppLifecycleState.paused) {
+      _grupo.pausar();
     }
-  } catch (erro) {
-    debugPrint('Erro ao consultar estados do grupo: $erro');
-  } finally {
-    _aConsultarEstadosGrupo = false;
   }
-}
+
+  Future<void> _consultarEstadosGrupo() async {
+    final id = passeio.id;
+    final token = SessaoStore.token;
+
+    if (id == null ||
+        !passeio.emCurso ||
+        !(passeio.souOrganizador || passeio.inscrito) ||
+        token == null ||
+        token.isEmpty ||
+        _aConsultarEstadosGrupo) {
+      return;
+    }
+
+    _aConsultarEstadosGrupo = true;
+
+    try {
+      final estados = await PasseiosService.listarEstadosRapidos(id);
+      if (!mounted || SessaoStore.token != token || passeio.id != id) return;
+
+      final anteriores = _estadosGrupo;
+      _estadosGrupo = {
+        for (final registo in estados)
+          registo['participacaoId'] as int: registo['estado'] as String,
+      };
+
+      // Ao abrir o ecrã, guarda os estados atuais sem mostrar avisos antigos.
+      if (anteriores == null) return;
+
+      for (final registo in estados) {
+        final estado = registo['estado'] as String;
+        if (anteriores[registo['participacaoId']] == estado) continue;
+
+        final nome = registo['nome'] as String;
+        final mensagem = switch (estado) {
+          'em_andamento' => '$nome está em andamento.',
+          'vou_parar' => '$nome vai parar.',
+          'parado' => '$nome parou.',
+          _ => null,
+        };
+        if (mensagem == null) continue;
+
+        _timerAvisoEstadoGrupo?.cancel();
+        setState(() {
+          _avisoEstadoGrupo = mensagem;
+        });
+        _timerAvisoEstadoGrupo = Timer(const Duration(seconds: 6), () {
+          if (!mounted) return;
+          setState(() {
+            _avisoEstadoGrupo = null;
+          });
+        });
+        break;
+      }
+    } catch (erro) {
+      debugPrint('Erro ao consultar estados do grupo: $erro');
+    } finally {
+      _aConsultarEstadosGrupo = false;
+    }
+  }
 
 
   ({double distancia, int segmento, double fracao}) _projetarNaLinha(
@@ -433,7 +459,7 @@ class _PasseioEmCursoScreenState extends State<PasseioEmCursoScreen> {
       CameraFit.bounds(
         bounds: LatLngBounds.fromPoints([
           ..._pontosPercurso,
-          if (_checkpoint != null) _checkpoint!,
+          ?_checkpoint,
         ]),
         padding: const EdgeInsets.all(40),
         maxZoom: 16,
@@ -529,7 +555,13 @@ class _PasseioEmCursoScreenState extends State<PasseioEmCursoScreen> {
       });
 
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _mostrarPercursoCompleto();
+        if (!mounted) return;
+
+        if (_aSeguirPosicao && _minhaPosicao != null) {
+          _seguirPosicaoNoMapa();
+        } else {
+          _mostrarPercursoCompleto();
+        }
       });
     } on TimeoutException {
       if (!mounted) return;
@@ -564,13 +596,85 @@ class _PasseioEmCursoScreenState extends State<PasseioEmCursoScreen> {
     _timerEstadosGrupo?.cancel();
     _timerAvisoEstadoGrupo?.cancel();
     _subscricaoLocalizacao?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    _grupo.dispose();
     _mapController.dispose();
     super.dispose();
   }
 
+  void _avisarNovoAlerta(AlertaGrupo alerta) {
+    if (!mounted) return;
+
+    HapticFeedback.heavyImpact();
+
+    final posicao = alerta.posicao;
+
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          backgroundColor: alerta.tipo.cor,
+          duration: const Duration(seconds: 8),
+          content: Text('${alerta.nome}: ${alerta.tipo.rotulo}'),
+          action: posicao == null
+              ? null
+              :SnackBarAction(
+                label: 'Ver', 
+                onPressed: () => _focarNoMapa(posicao),
+              ),
+        )
+      );
+  }
+
+  void _focarNoMapa(LatLng ponto) {
+    if(!_mapaPronto) return;
+
+    _aSeguirPosicao = false;
+    _mapController.move(ponto, math.max(_mapController.camera.zoom, 15));
+  }
+
+  void _mostrarGrupoTodo() {
+    if (!_mapaPronto) return;
+
+    final pontos = <LatLng>[
+      ?_minhaPosicao,
+      for (final membro in _grupo.membros)
+        if (membro.localizacao != null && membro.id != _grupo.meuId)
+          membro.localizacao!.posicao,
+    ];
+
+    if (pontos.length < 2) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Ainda não há posicões suficientes para mostrar o grupo.'),
+        ),
+      );
+      return;
+    }
+    _aSeguirPosicao = false;
+    _mapController.fitCamera(
+      CameraFit.bounds(
+        bounds: LatLngBounds.fromPoints(pontos),
+        padding: const EdgeInsets.all(70),
+        maxZoom: 17,
+      ),
+    );
+  }
+    void _abrirPainelGrupo() {
+      mostrarPainelGrupo(
+        context, 
+        controller: _grupo, 
+        minhaPosicao: () => _minhaPosicao, 
+        aoFocar: _focarNoMapa, 
+        aoMostrarTodos: _mostrarGrupoTodo,
+      );
+    }
+
   void _receberPosicao(Position posicao){
     if(!mounted) return;
 
+    _grupo.atualizarMinhaPosicao(posicao);
     final primeiraPosicao = _minhaPosicao == null;
     final rumo = posicao.heading;
 
@@ -602,15 +706,14 @@ class _PasseioEmCursoScreenState extends State<PasseioEmCursoScreen> {
     if (!_mapaPronto || !_aSeguirPosicao || posicao == null) return;
 
     final zoomAtual = _mapController.camera.zoom;
-    final zoom = aproximar ? math.max(16.0, zoomAtual) : zoomAtual;
+    final zoom = aproximar ? math.max(17.0, zoomAtual) : zoomAtual;
+    
     final rumo = _rumoGraus;
-
-    if (rumo == null){
-      _mapController.move(posicao, zoom);
-      return;
+    if (rumo != null){
+      _mapController.rotate(-rumo);
     }
 
-    _mapController.moveAndRotate(posicao, zoom, -rumo);
+    _mapController.move(posicao, zoom, offset: const Offset(0, 60));
   }
 
 
@@ -676,6 +779,26 @@ class _PasseioEmCursoScreenState extends State<PasseioEmCursoScreen> {
       if(!mounted) return;
 
       _receberPosicao(posicao);
+      _subscricaoLocalizacao = Geolocator.getPositionStream(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          distanceFilter: 5,
+        ),
+      ).listen(
+        _receberPosicao,
+        onError: (Object erro) {
+          if(!mounted) return;
+
+          setState(() {
+            _minhaPosicao = null;
+            _precisaoMetros = null;
+            _erroLocalizacao =
+                'A localização foi interrompida. '
+                'A verifica as permissões e tenta novamente.';
+          });
+        },
+        cancelOnError: false,
+      );
 
       setState(() {
         _aLocalizar = false;
@@ -729,27 +852,6 @@ class _PasseioEmCursoScreenState extends State<PasseioEmCursoScreen> {
           _centrarMapa();
         }
       });
-
-      _subscricaoLocalizacao = Geolocator.getPositionStream(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.high,
-          distanceFilter: 5,
-        ),
-      ).listen(
-        _receberPosicao,
-        onError: (Object erro) {
-          if(!mounted) return;
-
-          setState(() {
-            _minhaPosicao = null;
-            _precisaoMetros = null;
-            _erroLocalizacao =
-                'A localização foi interrompida. '
-                'A verifica as permissões e tenta novamente.';
-          });
-        },
-        cancelOnError: false,
-      );
     } on TimeoutException{
       if(!mounted) return;
 
@@ -895,6 +997,22 @@ Future<void> escolherEstadoRapido() async {
       appBar: AppBar(
         title: const Text('Passeio em curso'),
         actions: [
+          ListenableBuilder(
+            listenable: _grupo, 
+            builder: (context, _) {
+              final total = _grupo.totalAPartilhar;
+
+              return IconButton(
+                tooltip: 'Grupo',
+                onPressed: _abrirPainelGrupo, 
+                icon: Badge(
+                  isLabelVisible: total > 0,
+                  label: Text('$total'),
+                  child: const Icon(Icons.groups_outlined),
+                ),
+              );
+            }
+          ),
           IconButton(
             tooltip: _pontosPercurso.isEmpty
                 ? 'Mostrar percurso'
@@ -914,6 +1032,16 @@ Future<void> escolherEstadoRapido() async {
             ),
         ],
       ),
+      floatingActionButton: passeio.emCurso
+          ? FloatingActionButton.extended(
+              heroTag: null,
+              backgroundColor: Theme.of(context).colorScheme.error,
+              foregroundColor: Theme.of(context).colorScheme.onError,
+              onPressed: () => mostrarPedirAjuda(context, _grupo),
+              icon: const Icon(Icons.warning_amber_rounded), 
+              label: const Text('Pedir Ajuda')
+            )
+          : null,
       body: SafeArea(
         child: Column(
           children: [
@@ -1053,6 +1181,11 @@ Future<void> escolherEstadoRapido() async {
                   ),
                 ),
               ),
+              BannerAlertas(
+                controller: _grupo, 
+                minhaPosicao: () => _minhaPosicao, 
+                aoFocar: _focarNoMapa,
+              ),
             Expanded(
               child: FlutterMap(
                 mapController: _mapController,
@@ -1150,6 +1283,12 @@ Future<void> escolherEstadoRapido() async {
                         ),
                       ],
                     ),
+                  MarcadoresParagens(controller: _grupo),
+                  MarcadoresMembros(
+                    controller: _grupo, 
+                    aoTocar: (_) => _abrirPainelGrupo(),
+                  ),
+                  MarcadoresAlertas(controller: _grupo),
                   if(_minhaPosicao != null)
                   MarkerLayer(
                     markers: [

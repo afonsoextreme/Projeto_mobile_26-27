@@ -9,7 +9,7 @@ const veiculosRouter = require('./veiculos');
 const percursosRouter = require('./percursos');
 const { randomBytes, createHash } = require('node:crypto');
 const recuperacaoRouter = require('./recuperacao');
-
+const grupoRouter = require('./grupo');
 
 
 app.use(cors());
@@ -18,6 +18,7 @@ app.use('/api/auth', authRouter);
 app.use('/api/auth', recuperacaoRouter);
 app.use('/api/veiculos', veiculosRouter);
 app.use('/api/passeios', percursosRouter);
+app.use('/api/passeios', grupoRouter);
 
 
 
